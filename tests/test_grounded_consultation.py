@@ -163,3 +163,30 @@ def test_default_questions_and_different_followup_topics_are_distinct(package, s
     assert "后悔" in answers[0] and "Sacral Authority" in answers[1] and "02-14" in answers[2]
     assert "喉咙中心未定义" in local_consultation(package, "我的喉咙中心呢？", "channels.47-64", session)
     assert "时间范围" in local_consultation(package, "我出生时间不准", None, session)
+
+
+@pytest.mark.parametrize("reply", ["我不太认同", "我不是很认同", "这不太准确", "这个不太符合我的情况"])
+def test_soft_correction_preserves_lived_example(package, session, reply):
+    question = reply + "。我往往先答应工作，过两天才觉得不愿意。"
+    text = local_consultation(package, question, "channels.47-64", session)
+    assert "收回" in text and "答应在先" in text
+    assert "47-64" not in text and "时区" not in text
+    assert text.count("？") == 1
+
+
+def test_working_hours_are_distinct_from_interest_in_a_job(package, session):
+    text = local_consultation(package, "我喜欢工作内容，但不愿意周末到场，要不要接？", None, session)
+    assert "工作内容" in text and "休息时间" in text
+    assert "报价" not in text
+
+
+def test_chat_omits_gate_list_unless_requested(chart):
+    from human_design.web_api import _chart_fact_digest
+
+    assert "闸门：" not in _chart_fact_digest(chart)
+    assert "闸门：" in _chart_fact_digest(chart, include_gates=True)
+
+
+def test_counterexample_does_not_assume_regret(package, session):
+    answer = local_consultation(package, "我不认同。我答应之后从来没后悔过。", None, session)
+    assert "答应在先" not in answer and "把不符合的判断放下" in answer
