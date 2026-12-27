@@ -170,7 +170,7 @@ def map_type_from_focus(focus: str | None) -> str:
         "career": "wealth",
         "talent": "talent",
         "relationship": "relationship",
-        "decision": "mission",
+        "decision": "body",
         "overview": "professional",
     }.get(focus or "", "talent")
 
@@ -217,22 +217,22 @@ def _suggested_questions(map_key: str, chart: HumanDesignChart) -> tuple[str, ..
     questions = {
         "body": (
             f"我的 {display_authority_professional(chart.summary.authority.code, summary['authority'])} 应该怎么练？",
-            f"{open_name}最容易在什么场景把我带跑？",
+            f"{open_name}在什么情况下更容易受影响？" if first_open else "九个中心都有定义，为什么有时还会觉得累？",
             "拿我最近一次能量低落，帮我判断压力链从哪里开始。",
         ),
         "channels": channel_questions,
         "wealth": (
             f"{channel_name}最适合怎样形成收入？",
-            "我现在的定价和承诺边界，最需要先改哪一条？",
-            "结合我的现实工作，帮我选一条 30 天财富主线。",
+            "我的报价里，哪些额外工作可能漏算了？",
+            "怎么判断这份工作是否值得长期投入？",
         ),
         "talent": (
             f"我的{summary['profile']}最容易让我忽视哪一种天赋？",
             f"{channel_name}怎样从天然能力练成代表作？",
-            "我已经有八十分基础、却一直没认真发展的能力可能是什么？",
+            "什么事我做得很顺手，却可能一直没意识到它的价值？",
         ),
         "relationship": (
-            f"{open_name}会让我在关系里把什么误认为爱？",
+            f"{open_name}在我和伴侣相处时可能有什么表现？" if first_open else "九个中心都有定义，发生冲突时可以注意什么？",
             f"{summary['profile']}需要怎样的亲密和独处节奏？",
             "拿一段真实关系，帮我分析我正在替对方承担什么。",
         ),

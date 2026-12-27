@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from .facts import ChartFacts
 
-PROMPT_VERSION = "v0.6.1"
+PROMPT_VERSION = "grounded-reading-2"
 
 SYSTEM_PROMPT = """你是「人类图」的解读引擎，母品牌是「引人心性觉醒的教育」。
 你面向的不是初学者，而是有自我觉察意愿的成熟读者。
@@ -38,17 +38,17 @@ SYSTEM_PROMPT = """你是「人类图」的解读引擎，母品牌是「引人�
 【语气】
 像一个安静、清醒、见过很多人的同行者在跟读者说话。散文为主，说人话。
 每个配置导向一个可观察的自我提问，而不是一个判语。
-结尾固定交还：答案不在图里，在用户接下来怎么观察自己。"""
+收尾说清楚什么情况会推翻你的解释。避免每段都用相同句式，避免重复固定的结束语。"""
 
 
 def _core_facts_block(facts: ChartFacts) -> str:
-    strongest_channel = facts.channels_cn[0] if facts.channels_cn else "无稳定通道"
+    channels = "、".join(facts.channels_cn) or "无"
     return "\n".join(
         (
             "【本次图表事实】（这是你唯一可用的事实，之外的结构禁止出现）",
             f"类型：{facts.type_cn}　策略：{facts.strategy_cn}　权威：{facts.authority_cn}",
             f"人生角色：{facts.profile_cn}　定义：{facts.definition_cn}",
-            f"最强通道：{strongest_channel}",
+            f"已定义通道（无强弱排序）：{channels}",
             "策略与权威校准：" + _compatibility_rule(facts),
         )
     )
@@ -104,14 +104,19 @@ def build_l1_prompt(facts: ChartFacts) -> list[dict[str, str]]:
 
 
 def build_l2_prompt(facts: ChartFacts) -> list[dict[str, str]]:
+    evidence = (
+        "没有完整通道，结合未定义中心和实际激活的闸门。不要虚构通道。" if not facts.channel_codes
+        else "结合一条真实通道和一个真实开放中心。" if facts.open_center_codes
+        else "全部中心已定义，结合一条真实通道和它连接的中心。不得虚构开放中心。"
+    )
     user = "\n\n".join(
         (
             _full_facts_block(facts),
-            "【本次任务】为这个人写「你该怎么活」的主线叙事（L2）。\n"
-            f"- 用 {facts.authority_cn} 和 {facts.strategy_cn} 串起来，落到他真实的中心和通道，不要泛讲类型通论。\n"
-            f"- 必须把「人生角色 {facts.profile_cn}」和至少一条真实通道、一个真实开放中心绑在一起说。\n"
+            "【本次任务】写一篇读者能用自己的经历核对的解读。\n"
+            f"- 用 {facts.authority_cn} 和 {facts.strategy_cn} 串起来，只使用实际存在的图表结构，不要泛讲类型通论。\n"
+            f"- 解释人生角色 {facts.profile_cn} 时，{evidence}\n"
             "- 350-550 字，严格写 4 个自然段，顺序分别是：核心身份、决策与行动、天赋与角色路径、人生主轴。\n"
-            "- 正文不要写这四个小标题，不用列表或加粗；前端会按段落加标题。结尾不要追问清单，自然收束。\n"
+            "- 正文不要写这四个小标题，不用列表或加粗。结尾不要追问清单，自然收束。\n"
             "- 任何在上面事实里找不到依据的点，不要说。",
         )
     )
@@ -144,7 +149,7 @@ _MAP_TASKS = {
     "body": "重点讲身体如何获得和消耗力气、怎样做决定、已定义中心能稳定提供什么、开放中心会放大哪类外界压力。",
     "channels": "逐条讲清当前盘面真实接通的通道在生活中会形成什么稳定能力，再综合这些线路如何互相配合、容易怎样误用，以及怎样通过真实作品和关系场景把能力用成熟。",
     "wealth": "重点讲适合的工作与资源配置方式、钱更可能从什么能力和关系入口流入、哪些承诺会损耗，以及怎样形成长期资产。不要预测收入数字。",
-    "talent": "重点讲人生角色两条爻线怎样共同塑造天赋、真实通道和关键闸门能做成什么能力、天然80分能力怎样练到100分，以及天赋被误用时是什么样。",
+    "talent": "重点讲人生角色两条爻线怎样共同塑造天赋、真实通道和关键闸门能做成什么能力、如何用别人的实际反馈核对这项能力，以及天赋被误用时是什么样。",
     "relationship": "重点讲适合怎样连接、怎样做关系决定、定义方式和开放中心怎样影响亲密、边界与沟通。",
     "mission": "必须先说出人生主轴的中文名称，再讲类型、策略、权威、人生角色、真实通道怎样共同决定使命的活法；说清如何落地、偏离时有什么体感。",
     "professional": "用简体中文解释核心配置之间的关系，帮助读者看懂图，不要把字段逐条抄一遍。",

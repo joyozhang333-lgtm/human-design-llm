@@ -44,12 +44,14 @@ class SavedChart:
     bodygraph_svg_url: str
     bodygraph_svg: str
     created_at_utc: str
+    calculation_version: str | None = None
 
     def to_dict(self, *, include_svg: bool = False) -> dict[str, Any]:
         payload = {
             "chart_id": self.chart_id,
             "user_name": self.user_name,
             "birth_profile": self.birth_profile.to_dict(),
+            "calculation_version": self.calculation_version,
             "chart": self.chart.to_dict(),
             "bodygraph_svg_url": self.bodygraph_svg_url,
             "created_at_utc": self.created_at_utc,

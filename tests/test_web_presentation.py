@@ -37,10 +37,11 @@ def test_consultation_navigation_does_not_reuse_stale_report_context() -> None:
     reading = (ROOT / "web" / "src" / "reading.tsx").read_text(encoding="utf-8")
 
     assert 'className="brand-button" onClick={returnToChart}' in reading
-    assert 'sendQuestion(next, null, "chat_input", reportKey ?? null)' in reading
+    assert 'const context = { title: next, mapType: reportKey ?? undefined };' in reading
+    assert "if (aiConsent) void sendQuestion" not in reading
     assert "itemKey === null ? undefined : itemKey ?? chatContext?.itemKey" in reading
 
 
-def test_public_web_version_is_v07() -> None:
+def test_public_web_version_is_v08() -> None:
     version = (ROOT / "web" / "src" / "version.ts").read_text(encoding="utf-8")
-    assert 'PUBLIC_VERSION = "V0.7"' in version
+    assert 'PUBLIC_VERSION = "V0.8"' in version

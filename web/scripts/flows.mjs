@@ -1,0 +1,73 @@
+// Run against a local preview or an explicitly selected deployment. Synthetic input only.
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+const url = process.env.HD_TEST_ORIGIN || "http://127.0.0.1:5173";
+const browser = await chromium.launch({ channel: "chrome", headless: true });
+const errors = [];
+try {
+  for (const width of [390, 1280, 320]) {
+    const page = await browser.newPage({ viewport: { width, height: width < 400 ? 844 : 900 }, locale: "zh-CN", reducedMotion: "reduce" });
+    page.setDefaultTimeout(20000);
+    page.on("pageerror", e => errors.push(e.message));
+    page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+    const check = async (step) => {
+      const overflows = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1);
+      assert(!overflows, step + " overflows at " + width);
+      if (process.env.HD_SCREENSHOTS) await page.screenshot({ path: process.env.HD_SCREENSHOTS + "/" + width + "-" + step + ".png" });
+      console.log(width,step);
+    };
+    await page.goto(url, { waitUntil: "networkidle" });
+    await check("intake");
+    await page.locator("#birth-date").fill("2001-07-14");
+    await page.locator("#birth-region").selectOption("香港");
+    assert.equal(await page.locator("#birth-city").inputValue(), "香港");
+    await page.getByText("记不清时间", {exact:false}).click();
+    await page.locator("#range-start").fill("09:00");
+    await page.locator("#range-end").fill("10:45");
+    await page.locator(".primary-button").click();
+    await page.locator(".time-window").waitFor();
+    assert.match(await page.locator(".time-window").innerText(), /Asia\/Hong_Kong/);
+    await check("window");
+    await page.locator(".back-button").click();
+    await page.getByText("改用准确时间").click();
+    await page.getByText("海外出生或自选时区").click();
+    await page.locator("#birth-zone").selectOption("Asia/Tokyo");
+    await page.locator("#birth-time").fill("13:05");
+    await page.locator(".primary-button").click();
+    await page.locator(".bodygraph-canvas img").waitFor();
+    await page.locator(".bodygraph-canvas img").evaluate(img => img.decode());
+    assert.equal(await page.locator(".fact-row").count(), 6);
+    assert.equal(await page.locator(".report-links button").count(), 5);
+    assert.match(await page.locator(".chart-byline").innerText(), /UTC\+09:00/);
+    await check("chart");
+    await page.locator(".bodygraph-canvas").click();
+    await page.locator("dialog button").click();
+    await page.locator('.chart-index a[href="#summary-title"]').click();
+    await check("summary");
+    if (width === 1280) console.log(await page.locator(".summary-list").innerText());
+    await page.locator(".report-links button").nth(1).click();
+    await page.locator(".report-article").first().waitFor();
+    await check("report");
+    await page.locator(".article-followup").first().click();
+    const consent = page.locator(".ai-consent input");
+    assert.equal(await consent.isChecked(), false);
+    const chat = page.locator(".consultation-form textarea");
+    assert.ok(await chat.inputValue());
+    await check("chat");
+    const sent = page.waitForRequest(r => r.url().endsWith("/api/chat"));
+    await page.locator(".consultation-form button").click();
+    const data = (await sent).postDataJSON();
+    assert.equal(data.external_ai_consent, false);
+    assert.equal(data.map_type, "talent");
+    assert.ok(data.map_item_key);
+    await page.locator(".chat-message.assistant").waitFor();
+    await check("answer");
+    await page.locator(".consultation-header button").click();
+    await page.locator(".back-button").click();
+    await page.getByText("修改资料").click();
+    assert.equal(await page.locator("#birth-time").inputValue(), "13:05");
+    assert.equal(await page.locator("#birth-zone").inputValue(), "Asia/Tokyo");
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+} finally { await browser.close(); }
