@@ -74,14 +74,6 @@ export function splitParagraphs(text: string): string[] {
     .filter(Boolean);
 }
 
-function simplifyMainParagraph(text: string): string {
-  return (text.match(/[^。！？!?]+[。！？!?]?/g) ?? [text])
-    .map((sentence) => sentence.trim())
-    .filter((sentence) => !/(已定义.{0,8}中心|开放.{0,8}中心|闸门)/.test(sentence))
-    .join("")
-    .trim();
-}
-
 function useExactAuthorityName(text: string, chart: SavedChartResponse): string {
   const labelByCode: Record<string, string> = {
     sacral: "荐骨权威",
@@ -100,8 +92,6 @@ function useExactAuthorityName(text: string, chart: SavedChartResponse): string 
   const exact = chart.display_summary.authority_professional;
   const normalized = source ? text.replaceAll(source, exact) : text;
   return normalized
-    .replaceAll("你的权威", exact)
-    .replaceAll("内在权威", exact)
     .replace(/[ \t]{2,}/g, " ")
     .trim();
 }
@@ -111,9 +101,9 @@ export function buildLocalMainReading(chart: SavedChartResponse): MainReadingRes
   return {
     l1: `你是${summary.type}。先按「${summary.strategy}」进入事情，再用 ${summary.authority_professional} 确认是否继续。`,
     l2: [
-      `你是${summary.type}，人生角色是${summary.profile}。真正值得观察的，不是标签本身，而是什么事情会让你越做越有力，什么事情会让你越做越拧。`,
-      `遇到机会时，先按「${summary.strategy}」进入现实，再用 ${summary.authority_professional} 确认要不要继续。进入机会和作出决定，是两件不同的事。`,
-      `你的人生主题是「${summary.incarnation_cross}」。它不是指定职业，而是一条会在经历、关系和长期贡献中反复出现的主线。`
+      typeExplanation(chart.chart.summary.type.code),
+      authorityExplanation(chart.chart.summary.authority.code),
+      profileExplanation(chart.chart.summary.profile.code)
     ].join("\n\n"),
     signature: guardText(summary.signature),
     not_self: guardText(summary.not_self_theme),
@@ -136,9 +126,10 @@ type ReadingFlowProps = {
   reading: MainReadingResponse;
   initialSessions?: ArchivedSession[];
   onReset: () => void;
+  onEdit: () => void;
 };
 
-export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: ReadingFlowProps) {
+export function ReadingFlow({ chart, reading, initialSessions = [], onReset, onEdit }: ReadingFlowProps) {
   const [reportKey, setReportKey] = useState<string | null>(null);
   const [report, setReport] = useState<InterpretationMapResponse | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
@@ -159,7 +150,6 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
 
   const reportEntries = normalizeReports(reading.explore);
   const mainParagraphs = splitParagraphs(useExactAuthorityName(reading.l2, chart))
-    .map(simplifyMainParagraph)
     .filter(Boolean)
     .slice(0, 3);
 
@@ -167,25 +157,10 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
     if (chatLines.length > 0) chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [chatLines]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      reportEntries.forEach((entry) => {
-        if (reportCache.current[entry.key]) return;
-        void createInterpretationMap(chart.chart_id, entry.key)
-          .then((payload) => {
-            if (!cancelled) reportCache.current[entry.key] = payload;
-          })
-          .catch(() => undefined);
-      });
-    }, 500);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [chart.chart_id]);
+  const reportScroll = useRef(0);
 
   async function openReport(key: string) {
+    reportScroll.current = window.scrollY;
     const requestId = ++reportRequestId.current;
     setReportKey(key);
     setReportError(null);
@@ -217,12 +192,13 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
     setReport(null);
     setReportLoading(false);
     setReportError(null);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.requestAnimationFrame(() => window.scrollTo({ top: reportScroll.current, behavior: "instant" }));
   }
 
   function openConsultation(context?: ChatContext, nextQuestion?: string) {
     if (!chatOpen) returnScroll.current = window.scrollY;
     if (context) setChatContext(context);
+    else if (chatContext?.mapType !== (reportKey ?? undefined)) setChatContext(null);
     if (nextQuestion) setQuestion(nextQuestion);
     setChatOpen(true);
   }
@@ -234,7 +210,8 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
 
   function returnToChart() {
     setChatOpen(false);
-    closeReport();
+    if (reportKey) closeReport();
+    else window.scrollTo(0, 0);
   }
 
   async function sendQuestion(
@@ -245,11 +222,6 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
   ) {
     const nextQuestion = text.trim();
     if (!nextQuestion || chatBusy) return;
-    if (!aiConsent) {
-      setQuestion(nextQuestion);
-      openConsultation();
-      return;
-    }
     setQuestion("");
     setChatBusy(true);
     setChatError(null);
@@ -283,7 +255,6 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
   function startFollowup(next: string, itemKey: string | undefined, title: string, mapType = reportKey ?? undefined) {
     const context = { mapType, itemKey, title, suggestedQuestion: next };
     openConsultation(context, next);
-    if (aiConsent) void sendQuestion(next, itemKey, "followup_button", mapType);
   }
 
   async function handleAsk(event: FormEvent<HTMLFormElement>) {
@@ -320,7 +291,7 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
       <header className="reading-topbar">
         <button type="button" className="brand-button" onClick={returnToChart}>人类图 <span>{PUBLIC_VERSION}</span></button>
         <div className="topbar-actions">
-          <button type="button" className="chat-nav-button" onClick={() => openConsultation()}>和咨询师聊聊</button>
+          <button type="button" className="chat-nav-button" onClick={() => openConsultation()}>问问这张图</button>
           <button type="button" className="text-button" onClick={onReset}>重新排盘</button>
         </div>
       </header>
@@ -329,7 +300,7 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
         <div className="reading-content">
           {reportKey === null ? (
             <main className="reading-flow page-enter">
-              <BodyGraph chart={chart} />
+              <BodyGraph chart={chart} onEdit={onEdit} />
               <CoreFacts chart={chart} />
               <WholeChartSummary paragraphs={mainParagraphs} />
               <ChannelsSection chart={chart} onOpenReport={() => void openReport("channels")} />
@@ -368,9 +339,8 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
           onClose={closeConsultation}
           onClearContext={() => setChatContext(null)}
           onPrompt={(next) => {
-            const context = { title: next, suggestedQuestion: next };
+            const context = { title: next, mapType: reportKey ?? undefined };
             openConsultation(context, next);
-            if (aiConsent) void sendQuestion(next, null, "chat_input", reportKey ?? null);
           }}
           onSelectSession={selectSession}
           onNewSession={startNewSession}
@@ -380,13 +350,37 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: R
   );
 }
 
-function BodyGraph({ chart }: { chart: SavedChartResponse }) {
+function BodyGraph({ chart, onEdit }: { chart: SavedChartResponse; onEdit: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const local = chart.chart.input.birth_datetime_local;
+  const place = chart.birth_profile?.city;
+  const diagram = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(chart.bodygraph_svg);
+  const offset = local.match(/[+-]\d\d:\d\d$/)?.[0] ?? "";
   return (
     <section className="bodygraph-section" aria-labelledby="bodygraph-title">
       <header className="section-heading compact">
         <h1 id="bodygraph-title">{chart.user_name ? `${chart.user_name}的人类图` : "我的人类图"}</h1>
+        <div className="chart-byline">
+          <span>{local.slice(0,10)}　{local.slice(11,16)}　{place || chart.chart.input.timezone_name} {offset && "UTC" + offset}</span>
+          <button className="text-button" type="button" onClick={onEdit}>修改资料</button>
+        </div>
       </header>
-      <div className="bodygraph-canvas" dangerouslySetInnerHTML={{ __html: chart.bodygraph_svg }} />
+      {!chart.calculation_version && <p className="precision-note">这张图保留了旧版的排盘结果。要按新版核对，请点「修改资料」重新生成，原图仍会保留。</p>}
+      {chart.precision_warnings.filter(note => !note.includes("已优先使用明确传入的时区") && !note.includes("UTC offset")).map(note => <p className="precision-note" key={note}>{note}</p>)}
+      <button type="button" className="bodygraph-canvas" onClick={() => dialog.current?.showModal()} aria-label="放大身体图">
+        <img src={diagram} alt={`${chart.display_summary.type}身体图，${chart.chart.channels.length} 条完整通道`} />
+      </button>
+      <div className="chart-caption">
+        <span>红色为设计，黑色为个性。点图放大。</span>
+        <a download="bodygraph.svg" href={diagram}>保存图片</a>
+      </div>
+      <nav className="chart-index" aria-label="阅读导航">
+        <a href="#facts-title">基本信息</a><a href="#summary-title">解读</a><a href="#channels-title">通道</a><a href="#reports-title">主题报告</a>
+      </nav>
+      <dialog className="zoom-chart" ref={dialog} aria-label="身体图大图">
+        <form method="dialog"><button className="text-button">关闭大图</button></form>
+        <div><img src={diagram} alt="身体图细节" /></div>
+      </dialog>
     </section>
   );
 }
@@ -396,13 +390,13 @@ function CoreFacts({ chart }: { chart: SavedChartResponse }) {
   const facts = [
     { label: "类型", value: summary.type, explanation: typeExplanation(chart.chart.summary.type.code) },
     { label: "行动方式", value: summary.strategy, explanation: strategyExplanation(chart.chart.summary.strategy.code) },
-    { label: "Authority", value: summary.authority_professional, explanation: authorityExplanation(chart.chart.summary.authority.code) },
+    { label: "内在权威", value: summary.authority_professional, explanation: authorityExplanation(chart.chart.summary.authority.code) },
     { label: "人生角色", value: summary.profile, explanation: profileExplanation(chart.chart.summary.profile.code) },
     { label: "定义", value: summary.definition, explanation: definitionExplanation(chart.chart.summary.definition.code) },
     {
       label: "人生主题",
       value: summary.incarnation_cross,
-      explanation: "这是你的轮回交叉名称。它不是指定职业，而是一条会在选择、关系和长期贡献里反复出现的生命主线。"
+      explanation: "轮回交叉取自两组太阳与地球的位置。可以回想几次重要选择，看看其中有没有相似的主题。"
     }
   ];
 
@@ -425,7 +419,7 @@ function WholeChartSummary({ paragraphs }: { paragraphs: string[] }) {
   if (paragraphs.length === 0) return null;
   return (
     <section className="summary-section" aria-labelledby="summary-title">
-      <header className="section-heading"><h2 id="summary-title">先认识这三件事</h2></header>
+      <header className="section-heading"><h2 id="summary-title">从一次选择读懂这张图</h2></header>
       <div className="summary-list">
         {paragraphs.map((paragraph, index) => (
           <article key={`${index}-${paragraph.slice(0, 16)}`}><span>{index + 1}</span><p>{paragraph}</p></article>
@@ -440,7 +434,7 @@ function ChannelsSection({ chart, onOpenReport }: { chart: SavedChartResponse; o
   return (
     <section className="channels-section" aria-labelledby="channels-title">
       <header className="section-heading split-heading">
-        <div><h2 id="channels-title">你的通道</h2><p>通道说明两部分能量怎样长期连在一起，形成你可以反复使用的能力。</p></div>
+        <div><h2 id="channels-title">你的通道</h2><p>图上两端都着色的连线是一条完整通道。点开看看它在日常生活中可能怎样表现。</p></div>
         {channels.length > 0 && <b>{channels.length} 条</b>}
       </header>
       {channels.length > 0 ? (
@@ -467,7 +461,7 @@ function ChannelsSection({ chart, onOpenReport }: { chart: SavedChartResponse; o
 function ReportDirectory({ entries, onOpen }: { entries: MainReadingResponse["explore"]; onOpen: (key: string) => void }) {
   return (
     <section className="report-directory" aria-labelledby="reports-title">
-      <header className="section-heading"><h2 id="reports-title">继续了解自己</h2><p>选一个你现在最关心的主题。</p></header>
+      <header className="section-heading"><h2 id="reports-title">主题报告</h2><p>选一个你现在最关心的主题。</p></header>
       <div className="report-links">
         {entries.map((entry) => (
           <button key={entry.key} type="button" onClick={() => onOpen(entry.key)}>
@@ -482,7 +476,7 @@ function ReportDirectory({ entries, onOpen }: { entries: MainReadingResponse["ex
 function ConversationInvitation({ onOpen }: { onOpen: () => void }) {
   return (
     <section className="conversation-invitation" aria-labelledby="conversation-title">
-      <div><h2 id="conversation-title">有一件具体的事想聊？</h2><p>把正在发生的工作、关系或选择说出来，咨询会结合整张图继续往下看。</p></div>
+      <div><h2 id="conversation-title">有一件具体的事想聊？</h2><p>哪一段和你的经历不符？从那件事聊起。</p></div>
       <button type="button" onClick={onOpen}>开始聊聊</button>
     </section>
   );
@@ -581,11 +575,11 @@ type ConsultationProps = {
 };
 
 function Consultation({ open, context, lines, sessions, selectedSessionId, question, busy, error, aiConsent, endRef, onQuestionChange, onConsentChange, onSubmit, onClose, onClearContext, onPrompt, onSelectSession, onNewSession }: ConsultationProps) {
-  const prompts = ["我总在什么情况下做错决定？", "怎样判断一个机会值不值得投入？", "我的天赋怎样练成稳定能力？"];
+  const prompts = ["为什么有时答应得很快，后来却后悔？", "怎样判断一个机会值不值得投入？", "我的天赋怎样练成稳定能力？"];
   return (
     <aside className={open ? "consultation open" : "consultation"} aria-label="人类图咨询" aria-hidden={!open}>
       <header className="consultation-header">
-        <div><h2>和咨询师聊聊</h2><p>从一件真实发生的事开始。</p></div>
+        <div><h2>问问这张图</h2><p>可以从最近的一件小事说起。</p></div>
         <button type="button" onClick={onClose}>返回</button>
       </header>
       <div className="consultation-context-area">
@@ -615,12 +609,12 @@ function Consultation({ open, context, lines, sessions, selectedSessionId, quest
       <div className="chat-history" aria-live="polite">
         {lines.length === 0 ? (
           <div className="chat-start">
-            <p>你不需要把问题说得很完整。先讲一个最近反复出现的选择、关系或身体感受。</p>
+            <p>也可以选一个问题，改成你自己的说法。</p>
             <div>{prompts.map((prompt) => <button key={prompt} type="button" onClick={() => onPrompt(prompt)}>{prompt}</button>)}</div>
           </div>
         ) : (
           lines.map((line, index) => (
-            <article key={`${line.role}-${index}`} className={`chat-message ${line.role}`}><span>{line.role === "user" ? "你" : "咨询师"}</span><MarkdownView text={line.content} /></article>
+            <article key={`${line.role}-${index}`} className={`chat-message ${line.role}`}><span>{line.role === "user" ? "你" : "解读"}</span><MarkdownView text={line.content} /></article>
           ))
         )}
         {busy && <p className="chat-thinking">正在看你的问题和盘面…</p>}
@@ -629,10 +623,8 @@ function Consultation({ open, context, lines, sessions, selectedSessionId, quest
       </div>
       <form className="consultation-form" onSubmit={onSubmit}>
         <textarea disabled={busy} rows={2} value={question} placeholder="说说正在发生的事…" onChange={(event) => onQuestionChange(event.target.value)} />
-        {!aiConsent ? (
-          <label className="ai-consent"><input type="checkbox" checked={aiConsent} onChange={(event) => onConsentChange(event.currentTarget.checked)} /><span>使用 AI 深聊。只会发送你的问题、当前对话和脱敏盘面，不发送昵称与出生信息。</span></label>
-        ) : <p className="privacy-state">已使用脱敏盘面，不发送昵称与出生信息。</p>}
-        <button type="submit" disabled={busy || !question.trim() || !aiConsent}>{busy ? "正在回应" : "发送"}</button>
+        <label className="ai-consent"><input type="checkbox" checked={aiConsent} disabled={busy} onChange={(event) => onConsentChange(event.currentTarget.checked)} /><span>允许 DeepSeek 读取问题、对话和脱敏盘面。未勾选时仅用本站解读。请勿在对话里填写个人资料。</span></label>
+        <button type="submit" disabled={busy || !question.trim()}>{busy ? "正在回应" : "发送"}</button>
       </form>
     </aside>
   );
@@ -691,10 +683,10 @@ function cleanLines(lines: string[]): string[] {
 function defaultReports(): MainReadingResponse["explore"] {
   return [
     { key: "body", title: "身体", hint: "怎样做决定、使用能量、从压力里回来" },
-    { key: "talent", title: "天赋", hint: "什么能力最值得练成你的代表作" },
-    { key: "wealth", title: "财富", hint: "怎样创造价值、定价并守住承诺边界" },
+    { key: "talent", title: "天赋", hint: "别人常请你帮忙的事，哪些值得继续练" },
+    { key: "wealth", title: "财富", hint: "报价时，哪些额外付出常常被漏算" },
     { key: "relationship", title: "关系", hint: "你怎样靠近一个人，又不丢掉自己" },
-    { key: "mission", title: "人生方向", hint: "你的生命主线怎样落到日常选择里" }
+    { key: "mission", title: "人生方向", hint: "回看不同阶段，哪些事你一直愿意做" }
   ];
 }
 
@@ -708,7 +700,7 @@ function typeExplanation(code: string): string {
   return {
     manifestor: "你的作用是发起和打开局面。行动前先告知会受影响的人，阻力通常会少很多。",
     generator: "你的生命力在回应到正确的人和事之后持续展开，不需要靠头脑制造所有机会。",
-    "pure-generator": "你的生命力在回应到正确的人和事之后持续展开，不需要靠头脑制造所有机会。",
+    "pure-generator": "回想最近一件你做了很久还愿意继续的事。它是从哪个具体请求或机会开始的？",
     "manifesting-generator": "你先回应，再快速试做和修正。速度是优势，但不要跳过身体确认。",
     "pure-manifesting-generator": "你先回应，再快速试做和修正。速度是优势，但不要跳过身体确认。",
     projector: "你擅长看懂人和系统怎样运作。被真正看见和邀请时，洞见更容易被接住。",
@@ -750,8 +742,10 @@ function authorityExplanation(code: string): string {
 }
 
 function profileExplanation(code: string): string {
-  if (code === "2-4") return "天赋先在独处中养熟，再通过信任关系被看见。别人反复说你做得很自然的能力，尤其值得认真打磨。";
-  return "人生角色说明天赋怎样成熟、怎样与人连接，以及别人通常从什么位置看见你。";
+  const [first, second] = code.split("-").map(Number);
+  const role = ["", "弄清来龙去脉", "独处和练习", "亲手尝试", "与熟悉的人交流", "替人解决具体问题", "退一步看全局"];
+  if (!role[first] || !role[second]) return "这两个数字分别来自个性太阳和设计太阳所在的爻。";
+  return `前一个数字与${role[first]}有关，后一个与${role[second]}有关。回想你学会一件事的过程，哪一面更明显？`;
 }
 
 function definitionExplanation(code: string): string {

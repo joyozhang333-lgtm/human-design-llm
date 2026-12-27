@@ -1,125 +1,44 @@
-# SEO and Open Source Positioning
+# 人类图公开页面与搜索配置
 
-This document records the public naming, repository description, GitHub topics, and bilingual search phrases used for the open-source release.
+## 公开入口
 
-## Repository Name
+| 地址 | 用户要做什么 | 页面内容 |
+| --- | --- | --- |
+| [首页](https://humandesign.guichu.chat/) | 在线排盘，生成中文解读 | 出生信息表单、入门指南链接、WebApplication 结构化数据 |
+| [第一次看人类图](https://humandesign.guichu.chat/guide/) | 核对出生时刻，看懂图上的颜色、数字和连线 | 静态文章、一次具体邀约中的策略和决策方式、Article 结构化数据 |
 
-`human-design-llm`
+两页使用不同的标题和描述，互相提供普通链接。关闭 JavaScript 后仍可从首页读到排盘说明并打开完整文章。分享预览使用通用的九中心图案，避免任何真实排盘、姓名、问答或账号信息出现在图片和元数据里。
 
-Reason:
+GitHub 仓库名为 `human-design-llm`。仓库简介建议同时写清“人类图排盘与中文解读”和 “Human Design chart calculator”，并说明自部署、Python API、React 和 Agent Skills。可按用途选择 `human-design`、`bodygraph`、`chart-calculator`、`python`、`self-hosted` 等主题。README 的首屏提供在线版、安装说明和验证范围，让读者能直接选择入口。
 
-- `human-design` matches the highest-intent English search term.
-- `llm` makes the AI-agent positioning explicit.
-- The name stays short enough for GitHub, package metadata, and future API/service naming.
+## 自部署
 
-## GitHub Description
+在仓库根目录执行以下命令。把示例域名换成该部署的公开地址，使用根域或子域，不要附带路径、查询参数、账号或令牌。
 
-Primary English:
+```sh
+cd web
+npm ci
+node --test scripts/seo.test.mjs
+VITE_SITE_URL=https://charts.example.org npm run build
+```
 
-> Open-source Human Design AI: BodyGraph charts, whole-chart talent and mission readings, DeepSeek consultation, FastAPI/React app, and Agent Skills.
+在 `web/.env.production.local` 中设置同名变量也可以。每次更改公开域名后需重新构建，发布整个 `web/dist/`。如果不设置该值，网页继续可用，构建会省略绝对规范地址、分享链接与站点地图，避免将自部署站的流量指向别人的域名。
 
-Technical English:
+- 将 `/` 和 `/guide/` 分别映射到各自目录的 `index.html`。保留 `/api/` 代理和本地静态文件。两个页面以外的未知路径应返回 404，避免把错误网址识别为首页副本。
+- 配置域名后，构建会生成仅含这两条完整网址的 `sitemap.xml`，并在 `robots.txt` 中指明地图位置。站点地图使用绝对地址，符合 [Google 站点地图说明](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap)。
+- 首页和文章的规范网址、[Open Graph 分享预览](https://ogp.me/)及结构化数据都来自同一次构建。预览图为 `/share.png`，尺寸 1200 × 630。不要用浏览器当前地址生成分享参数。
+- 个人报告、咨询、账号、图表文件与 API 不进入公开页面清单。个人数据由服务端验证访问权限。应用的 `/api/` 响应使用 `Cache-Control: private, no-store` 与 `X-Robots-Tag: noindex, nofollow, noarchive`，独立代理的账号服务也应设置这些响应头。搜索引擎需能读取响应头才能处理索引指令，详见 [Google 的 noindex 说明](https://developers.google.com/search/docs/crawling-indexing/block-indexing)。
 
-> LLM-native Human Design Python toolkit: BodyGraph schema, chart calculator, reading generator, talent deep reading, career and relationship packages, timing analysis, citations, and Codex skill.
+发布后检查两个页面各自的标题、规范网址和 JSON-LD，核对 `/robots.txt`、`/sitemap.xml`、`/share.png` 的响应正文和内容类型。只看 HTTP 200 可能漏掉误返回首页的代理错误。站点地图可供搜索引擎发现页面，实际收录、排名和点击率需另行观察。
 
-中文：
+## 同类产品观察
 
-> HumanDesign.guichu.chat 开源版：人类图排盘、BodyGraph、全盘天赋使命解读、DeepSeek 咨询、Web/API 与 Agent Skill。
+本轮对照的是官方公开表单、产品说明和帮助页。没有提交真实用户资料，也没有据此推算心理特征的预测准确率。
 
-Homepage: <https://humandesign.guichu.chat>
+| 参考产品 | 公开页面可验证的体验 | 本版采用的做法 |
+| --- | --- | --- |
+| [Jovian Archive](https://jovianarchive.com/pages/get-your-human-design-chart) | 同页说明为什么要准确出生时间，并建议从类型、策略和内在权威入手。 | 指南用一次活动邀约，区分对提议的兴趣和对具体工作量的承诺。 |
+| [myBodyGraph 的城市说明](https://help.mybodygraph.com/en/articles/12301992-i-can-t-find-a-city-in-your-drop-down-list)与[出生时间可靠性说明](https://help.mybodygraph.com/en/articles/12674305-what-personalized-insights-does-mybodygraph-offer) | 说明城市用于确定时区，并提供出生时刻前后的变化检查。 | 指南先解释当地时间、时区、夏令时，再讲如何核对两个网站的差异，提醒读者保留时间不确定性。 |
+| [Genetic Matrix](https://www.geneticmatrix.com/free-foundation-chart/) | 表单列出 UTC 出生时刻，产品说明介绍出生时间范围视图。 | 提醒读者先核对两个网站是否在计算同一时刻，避免以某一项相同推断整张图都稳定。 |
 
-## GitHub Topics
-
-Recommended topics:
-
-- `human-design`
-- `human-design-chart`
-- `human-design-ai`
-- `human-design-reading`
-- `human-design-talent`
-- `bodygraph`
-- `bodygraph-chart`
-- `bodygraph-python`
-- `llm`
-- `ai-agent`
-- `ai-astrology`
-- `codex-skill`
-- `python`
-- `career-reading`
-- `relationship-analysis`
-- `chart-calculator`
-- `human-design-api`
-- `chinese`
-- `deepseek`
-
-## English Keywords
-
-Human Design LLM, Human Design AI, Human Design chart calculator, BodyGraph chart generator, BodyGraph Python, Human Design reading generator, Human Design talent reading, Human Design deep reading, Human Design career reading, Human Design relationship chart, Human Design transit analysis, Human Design empirical validation, Human Design blind test, Human Design holdout benchmark, Human Design prospective prediction, Human Design API backend, AI astrology toolkit, LLM-native Human Design, Codex skill Human Design, OpenAI skill Human Design.
-
-## 中文关键词
-
-人类图，人类图排盘，人类图解读，人类图 AI，人类图大模型，人类图天赋解读，人类图天赋深挖，人类图深度解读，人类图职业解读，人类图合盘，人类图关系分析，人类图流年，人类图 transit，人类图 BodyGraph，人类图客观准确性，人类图盲测，人类图实验评估，人类图 holdout，人类图前瞻预测，人类图 Python，人类图 API，人类图 skill，AI 命理工具，大模型命理工具。
-
-## Content Structure
-
-README title:
-
-> Human Design LLM - Human Design AI Toolkit | 人类图 AI 解读引擎
-
-First paragraph target:
-
-- `Human Design LLM`
-- `Human Design AI toolkit`
-- `BodyGraph chart calculation`
-- `Human Design reading generation`
-- `talent deep synthesis`
-- `career analysis`
-- `relationship comparison`
-- `timing/transit context`
-- `empirical validation`
-- `holdout benchmark`
-- `prospective prediction`
-- `source-traceable LLM prompts`
-
-Chinese first paragraph target:
-
-- `人类图 LLM`
-- `人类图排盘`
-- `BodyGraph 出图`
-- `人类图解读`
-- `人类图天赋深挖`
-- `人类图职业解读`
-- `人类图合盘`
-- `时机分析`
-- `实验评估`
-- `前瞻预测`
-- `Codex skill`
-
-## README Search Strategy
-
-The README deliberately includes:
-
-- Exact-match English phrases: `Human Design LLM`, `Human Design AI`, `Human Design chart calculator`, `BodyGraph Python`.
-- Exact-match Chinese phrases: `人类图排盘`, `人类图解读`, `人类图职业解读`, `人类图合盘`.
-- Developer intent phrases: `Python toolkit`, `LLM product package`, `Codex skill`, `AI Agent`.
-- Product intent phrases: `talent deep reading`, `career reading`, `relationship comparison`, `timing/transit context`.
-
-## Public Positioning
-
-One-line English positioning:
-
-> An open-source LLM-native Human Design toolkit for BodyGraph calculation, structured readings, talent deep synthesis, career analysis, relationship comparison, timing context, empirical validation, and source-traceable AI answers.
-
-One-line Chinese positioning:
-
-> 一个面向大模型和 AI Agent 的开源人类图工具库，覆盖 BodyGraph 排盘、结构化解读、天赋深挖、职业深读、关系合盘、时机分析、实验评估和可追溯引用回答。
-
-## Safety Positioning
-
-Use clear non-deterministic language:
-
-- "reflective framework"
-- "interpretive product layer"
-- "not medical, legal, financial, or guaranteed advice"
-- "自我观察和反思工具"
-- "不替代医学、法律、财务、心理咨询或现实专业建议"
+图中术语对照 [Jovian Archive 词典](https://jovianarchive.com/pages/human-design-dictionary) 和[人生角色说明](https://jovianarchive.com/blogs/chart-interpretations-components/understanding-your-human-design-profile)。排盘计算的可复核性和一段解读是否贴近个人经历需要分开评估。

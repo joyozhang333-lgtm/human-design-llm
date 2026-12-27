@@ -8,8 +8,10 @@ The production topology is a static React frontend behind Nginx plus a FastAPI s
 python -m pytest -q
 cd web
 npm ci
-npm run build
+VITE_SITE_URL=https://your-domain.example npm run build
 ```
+
+Replace the example with the public origin of your site. Omit `VITE_SITE_URL` for an unbranded local build without a sitemap. Serve both `/` and `/guide/` using their index files and return 404 for unknown paths. See [SEO](SEO.md).
 
 ## Backend
 
@@ -67,3 +69,9 @@ Verify all of the following after every release:
 Records created before this archive feature lived only in the old process memory; those cannot be reconstructed after that process has stopped. Guest charts created after this feature use encrypted server storage plus a random claim token kept in the current browser. Release changes must preserve the archive database and key.
 
 Never put server passwords, panel credentials, database passwords, or model API keys in this file or in deployment logs committed to Git.
+
+## Guest access
+
+With an encrypted archive enabled, a guest receives a private `claim_token` on chart creation. Supply it as the `X-Chart-Token` request header to reopen that chart or its related resources. Never put it in a URL or a log. Older visitors can reuse the token previously stored by this site in the same browser. Clearing browser data removes this access. The existing authenticated claim endpoint still requires the explicit token in its request body. After claiming, use the account session.
+
+For a reproducible browser check, run `HD_TEST_ORIGIN=http://127.0.0.1:5173 node scripts/flows.mjs` from `web/` with Google Chrome installed. The test uses synthetic data and keeps external AI off.

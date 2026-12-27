@@ -84,7 +84,7 @@ def generate(
     entry_key = cache_key(
         facts.facts_hash,
         layer,
-        facts.focus,
+        f"{facts.focus}:{key}",  # L3 sections on the same chart must not share a cached answer.
         normalize_question(question),
         model_name,
         PROMPT_VERSION,

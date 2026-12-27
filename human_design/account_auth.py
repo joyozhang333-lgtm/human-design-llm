@@ -9,6 +9,10 @@ from fastapi import HTTPException, Request
 
 
 def current_account_id(request: Request) -> str | None:
+    # Local guest sessions must work without a shared account server, even if
+    # the same browser has unrelated cookies on a different localhost port.
+    if "app" in request.scope and not request.app.state.archive_enabled:
+        return None
     cookie = request.headers.get("cookie")
     if not cookie:
         return None

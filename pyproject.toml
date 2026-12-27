@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "human-design-llm"
-version = "0.7.1"
+version = "0.8.0"
 description = "Open-source Human Design AI product, BodyGraph engine, grounded reading generator, Web API, and installable agent skill."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -69,7 +69,7 @@ classifiers = [
   "Topic :: Text Processing :: Linguistic"
 ]
 dependencies = [
-  "pyhd @ git+https://github.com/ppo/pyhd.git@main",
+  "pyhd @ git+https://github.com/ppo/pyhd.git@d80aef667e561fb588dd883f8ce39ceea9593a12",
   "tzdata>=2024.1"
 ]
 

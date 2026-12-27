@@ -91,3 +91,25 @@ export const provinceOptions = provinceGroups.flatMap((group) => group.provinces
 export function cityOptionsForProvince(region: string): string[] {
   return provinceOptions.find((item) => item.region === region)?.cities ?? [];
 }
+
+const regionalZones: Record<string, string> = {
+  香港: "Asia/Hong_Kong", 澳门: "Asia/Macau", 台湾: "Asia/Taipei"
+};
+
+export function regionTimezone(region: string): string {
+  return regionalZones[region] ?? "Asia/Shanghai";
+}
+
+export const commonZones: Record<string, string> = {
+  "Asia/Shanghai": "北京时间", "Asia/Hong_Kong": "香港", "Asia/Macau": "澳门",
+  "Asia/Taipei": "台北", "Asia/Urumqi": "新疆时间", "Asia/Tokyo": "东京",
+  "Asia/Seoul": "首尔", "Asia/Singapore": "新加坡", "Asia/Bangkok": "曼谷",
+  "Asia/Kolkata": "加尔各答", "Asia/Kathmandu": "加德满都", "Asia/Thimphu": "廷布",
+  "Europe/London": "伦敦", "Europe/Paris": "巴黎", "Europe/Berlin": "柏林",
+  "Australia/Sydney": "悉尼", "Pacific/Auckland": "奥克兰",
+  "America/New_York": "纽约", "America/Chicago": "芝加哥", "America/Denver": "丹佛",
+  "America/Los_Angeles": "洛杉矶", "America/Vancouver": "温哥华", "America/Toronto": "多伦多",
+  UTC: "世界协调时"
+};
+
+export const otherZones = (Intl.supportedValuesOf?.("timeZone") ?? []).filter(zone => !(zone in commonZones));

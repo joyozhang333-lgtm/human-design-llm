@@ -3,8 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from .body_energy import CENTER_ENERGY_GUIDES
-from .channel_guides import CHANNEL_LINES
-from .knowledge import AUTHORITY_GUIDES, DEFINITION_GUIDES, PROFILE_GUIDES
+from .channel_guides import CHANNEL_LINES, CHANNEL_PRACTICES
+from .knowledge import DEFINITION_GUIDES, PROFILE_GUIDES
 from .labels import (
     CENTER_LABELS,
     display_authority,
@@ -20,6 +20,7 @@ from .labels import (
     display_type,
     normalize_center_title,
 )
+from .observations import PROFILE_LENSES, decision_observation
 from .schema import HumanDesignChart, InterpretationMapItem, InterpretationMapSection
 
 
@@ -71,13 +72,6 @@ CHANNEL_MISUSES = {
     "47-64": "要求碎片立刻拼成答案，把还在形成中的领悟当成自己的混乱。",
 }
 
-CHANNEL_PRACTICES = {
-    "02-14": "选一个正在投入的方向，连续记录四周：身体是否更有力、资源是否形成积累；两项都没有，就先停止加码。",
-    "16-48": "选一项已经有基础的技能，连续四周每周公开一次作品；用真实反馈替代“我还没准备好”。",
-    "21-45": "列出你必须掌控、可以授权、需要共同决定的资源，停止把三类责任混在一起。",
-    "35-36": "每段新经历结束后写下一个可复用的判断，不让经历只留下刺激。",
-}
-
 AUTHORITY_PRACTICES = {
     "sacral": "把问题改成可以回答“想不想、要不要”的小问题，记录身体第一秒是有劲还是没劲。",
     "solar-plexus": "重要决定至少隔一晚，情绪高点和低点都不签下最终答案。",
@@ -110,44 +104,30 @@ def build_report_overview(map_type: str, chart: HumanDesignChart) -> str:
     summary = _summary(chart)
     channels = _channel_names(chart)
     profile = summary["profile"]
-    overview = {
-        "body": (
-            f"你的身体先用「{summary['strategy']}」进入事情，再用 {summary['authority_professional']} 确认是否继续。"
-            "真正要练的不是更会分析，而是在压力出现时仍能认出自己的节奏。"
-        ),
-        "channels": _channel_report_overview(channels),
-        "wealth": (
-            "你的财富不由一个行业标签决定，而取决于三件事：机会是不是对的、能力能不能重复交付、承诺有没有吞掉利润。"
-            f"你可以长期使用的能力组合来自{'、'.join(channels) or '合适的人与环境'}。"
-        ),
-        "talent": (
-            f"你的天赋不能只看一个标签。{profile}说明能力怎样成熟，"
-            f"{'、'.join(channels) or '合适的环境'}说明哪些能力会自然连在一起。重点不是证明你会什么，而是找到那项已经反复有效、值得练成代表作的能力。"
-        ),
-        "relationship": (
-            f"关系合不合适，不看一个抽象的“最配类型”，而看对方是否尊重你的决定节奏和{profile}的连接方式，"
-            "以及你能否在靠近一个人时仍然保留自己的感受和边界。"
-        ),
-        "mission": (
-            f"你的人生使命主题叫「{summary['cross']}」。它不是职业答案，而是一个会在不同阶段反复出现的人生问题。"
-            "使命是否真实，要看你长期投入后有没有更有生命力、能力有没有积累、别人有没有因此真正受益。"
-        ),
-    }
-    return overview.get(map_type, "")
-
-
-def _channel_report_overview(channels: tuple[str, ...]) -> str:
-    if not channels:
-        return "你的图里没有固定接通的完整通道。重点不是强迫自己维持一种固定输出，而是认出哪些人和环境会让正确能力自然出现。"
-    if len(channels) == 1:
+    role = PROFILE_LENSES.get(chart.summary.profile.code, "")
+    decision = decision_observation(chart.summary.authority.code)
+    if map_type == "channels":
+        if not channels:
+            return "这张图没有完整通道。想了解自己擅长什么，可以先找一件换了环境、结果便很不一样的事。"
+        if len(channels) == 1:
+            return f"图中有一条完整通道，{channels[0]}。想想在哪些时候你用得上它，又在哪些时候，别的做法更合适。"
+        return f"图中有 {len(channels)} 条完整通道。可以带着最近做完的一件事往下读，看看其中哪一步最像你的习惯。"
+    if map_type == "body":
+        return f"当别人等你答复，怎样知道自己愿不愿意？图中的 {summary['authority_professional']} 提供了一种观察方法。{decision}"
+    if map_type == "wealth":
+        return f"上次接下一份工作时，谈好的报酬包含了多少次修改？把实际花的时间算进去，再看当初的承诺是否合适。下次判断要不要接活时，可以参考 {summary['authority_professional']}，收入则需要依据实际合同和成本估算。"
+    if map_type == "talent":
+        return f"从一次有人请你帮忙的经历开始。{profile} 这个人生角色提供了一条线索。{role}"
+    if map_type == "relationship":
+        emotional = next(c for c in chart.centers if c.code == "solar-plexus")
         return (
-            f"你有一条稳定通道：{channels[0]}。先把这条能力本身看清，再看它怎样经过人生角色成熟、由 Authority 判断使用时机；"
-            "通道说明你能怎样运作，不替你决定眼前这件事值不值得做。"
+            "争执时想立刻说出口的话，第二天还认同多少？你的情绪中心已定义，可以比较心情改变前后，哪些需要一直都在。"
+            if emotional.defined else
+            "对方一放松，你的想法也跟着变了吗？你的情绪中心未定义，可以比较一下两个人在场时和自己独处时，你分别想说什么。"
         )
-    return (
-        f"你有{len(channels)}条稳定通道：{'、'.join(channels)}。"
-        "先逐条看清能力，再看它们在同一件事里怎样形成完整动作，以及哪一种误用正在让强项变成消耗。"
-    )
+    if map_type == "mission":
+        return f"「{summary['cross']}」是图中轮回交叉的名称。带着它回看两段看似无关的经历，找一找你在其中反复关心的问题。仅凭这个名字无法确定你该从事的职业。"
+    return ""
 
 
 def _single_channel_integration(chart: HumanDesignChart, channel) -> InterpretationMapItem:
@@ -273,16 +253,12 @@ def _channel_detail_item(channel) -> InterpretationMapItem:
         title=name,
         subtitle=f"{centers}之间的稳定能力线路",
         basis=(f"已定义通道：{name}", f"连接中心：{centers}"),
-        user=(
-            f"这条通道在你身上的核心不是一个抽象词，而是：{expression}。"
-            f"对{name}来说，这项能力常先以自然反应出现，你自己甚至觉得没什么；"
-            "当它被放进正确问题里，别人会从你的处理方式和结果里感到明显差异。"
-        ),
-        scenes=(f"在工作、关系或选择中，留意你什么时候会自然做出这套动作：{expression}。",),
-        embodied=("成熟时，你能稳定使用这项能力，也能说明它在什么问题上真正有效，不需要到处证明。",),
+        user=f"{name}连接{centers}。{expression}。这段描述可以用具体的经历来核实。",
+        scenes=(f"想一件你亲手做过的事，看看其中哪个细节与{name}有关。",),
+        embodied=("如果这种做法确实有用，回想一下当时谁得到了帮助。",),
         blind=(misuse,),
-        stuck=(f"这条能力被卡住时，常见状态是：{misuse}",),
-        causes=(f"盘面机制：{name}会稳定存在并反复参与；现实场景：如果对象、时机或问题不对，天然反应就容易被误用成过度用力。",),
+        stuck=(f"只记得「{name}」这个名称，却举不出一次自己用得上的经历，这条解释可以暂时放下。",),
+        causes=(f"{centers}在图中相连，图上看不出来的是你当时的经验有多少、对方需要的帮助是什么。",),
         practices=(practice,),
         followups=(f"结合我的其他特质，{name}最适合在哪类现实问题里发挥？",),
     )
@@ -300,9 +276,8 @@ def _body_report(chart: HumanDesignChart) -> tuple[InterpretationMapSection, ...
         subtitle=f"{summary['type']} · {summary['strategy']} · {summary['authority_professional']}",
         basis=_core_basis(chart),
         user=(
-            f"你不是先想出一个完美答案再行动。对你更有效的顺序是：现实先出现一个具体的人、事或选项，"
-            f"你按「{summary['strategy']}」进入，再让 {summary['authority_professional']} 给出最终确认。"
-            f"{_authority_guide(authority_code)}"
+            f"在你的图里，「{summary['strategy']}」指的是怎样开始一件事，{summary['authority_professional']} 讲的是你怎样辨认自己的意愿。"
+            "比如朋友提议一起开店，愿意和他谈谈、愿意参加筹备、愿意共同出资，分别是三个决定。"
         ),
         scenes=("接项目、答应见面、决定继续一段关系、买下重要东西时，都用同一套顺序。",),
         embodied=(f"顺着使用时，行动之后更接近「{summary['signature']}」：身体可能累，但不会越来越拧。",),
@@ -716,8 +691,8 @@ def _profile_item(chart: HumanDesignChart) -> InterpretationMapItem:
     channel_names = tuple(_channel_name(channel) for channel in chart.channels[:2])
     if channel_names:
         full_chart_context = (
-            f"在你身上，这条角色路径会先通过{'、'.join(channel_names)}这些稳定能力被看见；"
-            f"是否把它用于眼前的人和事，仍由 {summary['authority_professional']} 确认。"
+            f"以{channel_names[0]}为例，{CHANNEL_LINES[chart.channels[0].code]}。"
+            "如果找不到相似的例子，不必勉强把这条能力认作自己的专长。"
         )
     else:
         full_chart_context = (
@@ -726,9 +701,8 @@ def _profile_item(chart: HumanDesignChart) -> InterpretationMapItem:
         )
     if code == "2-4":
         user = (
-            "2/4 的天赋常有一个反常点：你本来已经能做到八十分，因为做起来太容易，反而最容易忽视。"
-            "身边人越说你在某件事上有天赋，你越可能觉得“这有什么”，然后去学习别人擅长的东西。"
-            "真正的成长不是再找一个新天赋，而是把这个天然八十分的能力放回独处中精进，再通过信任关系、作品和小范围验证推到一百分。"
+            "有没有哪件事，你觉得随手就能做好，身边的人却常来请教？有时人们用“天然八十分”形容这种反差。"
+            "这只是比喻，人类图给不了能力分数。可以问问那位朋友，究竟哪一步是他自己试过却没做成的。"
             f"{full_chart_context}"
         )
         embodied = ("你允许天赋先在独处中熟成，不急着把半熟能力推到所有人面前；被正确的人看见后，再用作品和案例形成口碑。",)
@@ -739,7 +713,7 @@ def _profile_item(chart: HumanDesignChart) -> InterpretationMapItem:
     else:
         guide = PROFILE_GUIDES.get(code, f"{summary['profile']}说明天赋怎样成熟、怎样被看见，也说明你需要怎样的学习和关系节奏。")
         user = (
-            f"{guide} 具体到天赋发展，你需要走完两步：{_profile_maturation_path(code)}"
+            f"{PROFILE_LENSES.get(code, guide)}"
             f"{full_chart_context}"
         )
         embodied = ("你按自己的角色节奏积累能力，不再用别人的成长路径催促自己。",)
@@ -750,7 +724,7 @@ def _profile_item(chart: HumanDesignChart) -> InterpretationMapItem:
     return _item(
         key=key,
         title=f"{summary['profile']}：你的天赋怎样成熟",
-        subtitle="不是性格标签，是能力从潜力到被看见的路径",
+        subtitle="从别人想向你请教的事里找线索",
         basis=(f"人生角色：{summary['profile']}", *line_text),
         user=user,
         scenes=line_text,
@@ -779,19 +753,17 @@ def _talent_channel_item(chart: HumanDesignChart, channel) -> InterpretationMapI
     misuse = CHANNEL_MISUSES.get(channel.code, "在对象或时机不对时强行使用，会让天然能力变成证明和消耗。")
     return _item(
         key=f"talent.channel-{channel.code}",
-        title=f"{name}：你可以反复调用的天赋",
+        title=name,
         subtitle=f"和{summary['profile']}、{summary['authority_professional']}放在一起理解",
         basis=(f"已定义通道：{name}", f"人生角色：{summary['profile']}", f"Authority：{summary['authority_professional']}"),
         user=(
-            f"{name}给你的稳定能力是：{expression}。"
-            f"对{summary['profile']}来说，{name}不是一个等着你证明的标签，而是一项要经过真实关系、作品和反馈才会被认出的本领。"
-            f"对于{name}，{summary['authority_professional']}只回答眼前这件事是否值得投入；它是否成熟，则要看你能否用这项能力反复解决同一类问题，同时没有把自己耗空。"
+            f"从天赋的角度看，{expression}。有人愿意为这件事再来找你吗？可以用一次具体的反馈，核对{name}描述的本领在什么条件下派得上用场。"
         ),
-        scenes=(f"现实里留意：{expression}。再看这种动作最后帮助谁改变了什么。",),
-        embodied=("活出来时，别人会因为一类明确的问题持续找到你；你也知道何时使用、何时停手。",),
+        scenes=(f"对照{name}，看看对方说过的哪一句话最能说明你帮了什么忙。",),
+        embodied=("同样的事换个对象，你仍然知道从哪里着手，也知道自己能帮到哪一步。",),
         blind=(misuse,),
-        stuck=(f"{name}被卡住时，不是能力消失，而是它只剩下天然反应，没有形成可重复、可说明的结果。",),
-        causes=(f"盘面机制：{name}会稳定存在；现实场景：如果跳过{summary['strategy']}和 {summary['authority_professional']}，强项容易被用在错误对象上。",),
+        stuck=("如果只有在被催促时才会这样做，暂时还很难分清这是你的习惯，还是工作本身的要求。",),
+        causes=(f"通道描述的是一种可能的做法，{summary['profile']} 讲的是你如何学习。两者都无法代替做完以后的反馈。",),
         practices=(CHANNEL_PRACTICES.get(channel.code, "回看三次这项能力自然出现的场景，写下触发条件、关键动作和结果，找出可重复部分。"),),
         followups=(f"结合我的其他特质，{name}最可能怎样被练成一项代表能力？",),
     )
@@ -984,22 +956,6 @@ def _activation(chart: HumanDesignChart, imprint: str, planet: str):
 def _activation_sentence(label: str, activation) -> str:
     theme = display_gate_theme(activation.gate, activation.gate_theme)
     return f"{label}：{activation.gate}.{activation.line}「{theme}」。观察这个主题怎样在你重要选择和长期贡献中反复出现。"
-
-
-def _authority_guide(code: str) -> str:
-    guide = AUTHORITY_GUIDES.get(code, "决定要回到你自己的内在信号，而不是只看利弊表。")
-    replacements = {
-        "荐骨权威": "Sacral Authority",
-        "情绪权威": "Emotional Authority",
-        "脾权威": "Splenic Authority",
-        "意志权威": "Ego Authority",
-        "自我投射权威": "Self-Projected Authority",
-        "外在权威": "Environmental Authority",
-        "月亮权威": "Lunar Authority",
-    }
-    for source, target in replacements.items():
-        guide = guide.replace(source, target)
-    return guide
 
 
 def _summary(chart: HumanDesignChart) -> dict[str, str]:

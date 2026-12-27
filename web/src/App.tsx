@@ -5,7 +5,10 @@ import {
   ArchivedSession,
   ChartCreateInput,
   claimGuestChart,
+  useGuestToken,
   createChart,
+  compareTimes,
+  TimeComparison,
   fetchAccount,
   fetchArchivedCharts,
   fetchArchivedSessions,
@@ -17,18 +20,17 @@ import {
   SavedChartResponse
 } from "./api";
 import { AccountPanel, GuestReference } from "./AccountPanel";
-import { cityOptionsForProvince, provinceGroups } from "./chinaLocations";
+import { Mandala } from "./Mandala";
+import { TimeWindow } from "./TimeWindow";
+import { cityOptionsForProvince, provinceGroups, regionTimezone, commonZones, otherZones } from "./chinaLocations";
 import { buildLocalMainReading, ReadingFlow } from "./reading";
 import { PUBLIC_VERSION } from "./version";
 import "./styles.css";
 
 const initialForm: ChartCreateInput = {
   user_name: "",
-  gender: "",
   birth_date: "",
   birth_time: "",
-  city: "",
-  region: "",
   timezone_name: "Asia/Shanghai"
 };
 
@@ -79,12 +81,6 @@ function appReducer(state: AppState, action: AppAction): AppState {
   }
 }
 
-const transitionLines = [
-  "正在计算出生时刻……",
-  "正在生成人类图……",
-  "正在准备个人报告……"
-];
-
 const guestStorageKey = "human-design-guest-charts";
 
 function readGuestReferences(): GuestReference[] {
@@ -104,6 +100,18 @@ export default function App() {
   const [form, setForm] = useState<ChartCreateInput>(initialForm);
   const [birthRegion, setBirthRegion] = useState("");
   const [birthCity, setBirthCity] = useState("");
+  const [customZone, setCustomZone] = useState(false);
+  const [approximate, setApproximate] = useState(false);
+  const [startTime, setStartTime] = useState("");
+  const [endTime, setEndTime] = useState("");
+  const [comparison, setComparison] = useState<TimeComparison | null>(null);
+  const timezone = customZone ? form.timezone_name || "" : regionTimezone(birthRegion);
+  const [utcChoice, setUtcChoice] = useState("");
+  const [offsets, setOffsets] = useState<string[]>([]);
+  useEffect(() => {
+    setUtcChoice("");
+    setOffsets([]);
+  }, [form.birth_date, form.birth_time, timezone, approximate]);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const [archiveEnabled, setArchiveEnabled] = useState(false);
   const [user, setUser] = useState<AccountUser | null>(null);
@@ -114,8 +122,8 @@ export default function App() {
   const [restoredSessions, setRestoredSessions] = useState<ArchivedSession[]>([]);
 
   useEffect(() => {
-    void refreshAccount().catch(() => undefined);
-  }, []);
+    if (archiveEnabled) void refreshAccount().catch(() => undefined);
+  }, [archiveEnabled]);
 
   useEffect(() => {
     let cancelled = false;
@@ -153,7 +161,11 @@ export default function App() {
 
   function updateGuestReferences(next: GuestReference[]) {
     setGuestReferences(next);
-    window.localStorage.setItem(guestStorageKey, JSON.stringify(next));
+    try {
+      window.localStorage.setItem(guestStorageKey, JSON.stringify(next));
+    } catch {
+      setAccountError("浏览器不允许保存记录。关闭页面前，请先登录并保存这张图。");
+    }
   }
 
   async function refreshAccount() {
@@ -172,6 +184,10 @@ export default function App() {
   async function handleAuthenticated() {
     const current = await refreshAccount();
     if (!current) throw new Error("登录尚未完成，请重试。");
+    if (state.chart && guestReferences.some(item => item.chartId === state.chart?.chart_id)) {
+      clearBirthData();
+      dispatch({ type: "RESET" });
+    }
   }
 
   async function handleLogout() {
@@ -182,6 +198,7 @@ export default function App() {
       setUser(null);
       setArchivedCharts([]);
       setRestoredSessions([]);
+      clearBirthData();
       dispatch({ type: "RESET" });
     } catch (error) {
       setAccountError(error instanceof Error ? error.message : "退出失败，请重试。");
@@ -208,12 +225,15 @@ export default function App() {
     setAccountBusy(true);
     setAccountError(null);
     try {
+      const guest = guestReferences.find(entry => entry.chartId === chartId);
+      if (guest) useGuestToken(chartId, guest.claimToken);
       const chart = await fetchChart(chartId);
       const [reading, sessions] = await Promise.all([
         fetchMainReading(chartId),
         fetchArchivedSessions(chartId)
       ]);
       setRestoredSessions(sessions);
+      setComparison(null);
       dispatch({ type: "GENERATE_SUCCESS", chart, reading });
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (error) {
@@ -227,19 +247,29 @@ export default function App() {
     event.preventDefault();
     dispatch({ type: "GENERATE_START" });
     try {
+      if (approximate) {
+        const result = await compareTimes(form.birth_date, startTime, endTime, timezone);
+        setComparison(result);
+        dispatch({ type: "RESET" });
+        window.scrollTo(0, 0);
+        return;
+      }
       const chart = await createChart({
-        ...form,
-        city: birthCity || form.city,
-        region: birthRegion || form.region,
-        timezone_name: form.timezone_name || "Asia/Shanghai"
+        birth_date: form.birth_date,
+        birth_time: form.birth_time + utcChoice,
+        user_name: form.user_name?.trim() || undefined,
+        city: customZone ? undefined : birthCity,
+        region: customZone ? undefined : birthRegion,
+        timezone_name: timezone
       });
+      window.scrollTo(0, 0);
       if (chart.claim_token) {
         updateGuestReferences([
           { chartId: chart.chart_id, claimToken: chart.claim_token },
           ...guestReferences.filter((item) => item.chartId !== chart.chart_id)
         ]);
       }
-      if (user) void fetchArchivedCharts().then(setArchivedCharts).catch(() => undefined);
+      if (user) await fetchArchivedCharts().then(setArchivedCharts).catch(() => undefined);
       setRestoredSessions([]);
       try {
         const reading = await fetchMainReading(chart.chart_id);
@@ -248,6 +278,10 @@ export default function App() {
         dispatch({ type: "GENERATE_SUCCESS", chart, reading: buildLocalMainReading(chart) });
       }
     } catch (err) {
+      if (err instanceof Error && !approximate) {
+        const choices = [...err.message.matchAll(/UTC([+-]\d{2}:\d{2})/g)].map(match => match[1]);
+        if (choices.length === 2) setOffsets(choices);
+      }
       dispatch({
         type: "GENERATE_FAIL",
         message: err instanceof Error ? err.message : "生成没有成功，请检查出生信息后再试一次。"
@@ -255,32 +289,53 @@ export default function App() {
     }
   }
 
-  function handleBirthRegionChange(nextRegion: string) {
-    setBirthRegion(nextRegion);
+  function clearBirthData() {
+    setForm(initialForm);
+    setBirthRegion("");
     setBirthCity("");
-    setForm((current) => ({ ...current, region: nextRegion, city: "" }));
+    setCustomZone(false);
+    setApproximate(false);
+    setStartTime("");
+    setEndTime("");
+    setComparison(null);
   }
 
-  function handleBirthCityChange(nextCity: string) {
-    setBirthCity(nextCity);
-    setForm((current) => ({ ...current, region: birthRegion, city: nextCity }));
+  function editBirthData() {
+    const profile = state.chart?.birth_profile;
+    if (profile) {
+      const zone = profile.timezone_name || state.chart?.chart.input.timezone_name || "";
+      const region = profile.region || "";
+      const city = profile.city || "";
+      const useZone = !cityOptionsForProvince(region).includes(city) || regionTimezone(region) !== zone;
+      setCustomZone(useZone);
+      setBirthRegion(useZone ? "" : region);
+      setBirthCity(useZone ? "" : city);
+      setApproximate(false);
+      setForm({ user_name: state.chart?.user_name || "", birth_date: profile.birth_date, birth_time: profile.birth_time.slice(0, 5), timezone_name: zone });
+    }
+    setComparison(null);
+    dispatch({ type: "RESET" });
+    window.scrollTo(0, 0);
   }
+
+  const account = <AccountPanel user={user} archiveEnabled={archiveEnabled} charts={archivedCharts} guestReferences={guestReferences} busy={accountBusy || state.generating} error={accountError} onAuthenticated={handleAuthenticated} onLogout={handleLogout} onRestore={handleRestore} onClaim={handleClaim} />;
+  const update = availableVersion && <button type="button" className="update-notice" onClick={() => window.location.reload()}>新版本 {availableVersion} 已上线，点击刷新</button>;
+  if (comparison) return <>{account}{update}<TimeWindow result={comparison} onEdit={editBirthData} /></>;
 
   if (state.phase === "reading" && state.chart && state.reading) {
     return (
       <>
-        <AccountPanel user={user} archiveEnabled={archiveEnabled} charts={archivedCharts} guestReferences={guestReferences} busy={accountBusy} error={accountError} onAuthenticated={handleAuthenticated} onLogout={handleLogout} onRestore={handleRestore} onClaim={handleClaim} />
+        {account}{update}
         <ReadingFlow
           key={state.chart.chart_id}
           chart={state.chart}
           reading={state.reading}
           initialSessions={restoredSessions}
+          onEdit={editBirthData}
           onReset={() => {
+            clearBirthData();
             dispatch({ type: "RESET" });
-            setForm(initialForm);
-            setBirthRegion("");
-            setBirthCity("");
-            window.scrollTo({ top: 0, behavior: "smooth" });
+            window.scrollTo(0, 0);
           }}
         />
       </>
@@ -289,142 +344,98 @@ export default function App() {
 
   return (
     <>
-    <AccountPanel user={user} archiveEnabled={archiveEnabled} charts={archivedCharts} guestReferences={guestReferences} busy={accountBusy} error={accountError} onAuthenticated={handleAuthenticated} onLogout={handleLogout} onRestore={handleRestore} onClaim={handleClaim} />
-    <div className="intake-stage">
-      {availableVersion && (
-        <button type="button" className="update-notice" onClick={() => window.location.reload()}>
-          新版本 {availableVersion} 已上线，点击刷新
-        </button>
-      )}
-      <section className="intake-card">
-        <div className="product-title-row">
-          <h1 className="intake-title">人类图</h1>
-          <span className="version-badge">{PUBLIC_VERSION}</span>
+      {account}{update}
+      <main className="intake-stage">
+        <div className="intake-layout">
+          <div className="intake-art"><Mandala /></div>
+          <section className="intake-card">
+            <div className="intake-title-row">
+              <div>
+                <h1>人类图</h1>
+                <p lang="en">Human Design</p>
+              </div>
+              <Mandala />
+            </div>
+            <p className="intake-sub">输入出生时的当地日期和时间，查看你的身体图、决策方式和个人解读。</p>
+            <form onSubmit={handleCreateChart} className="birth-form" aria-busy={state.generating}>
+              <fieldset disabled={state.generating || accountBusy}>
+                <div className="form-grid">
+                  <label htmlFor="birth-date">出生日期
+                    <input id="birth-date" type="date" required value={form.birth_date} onChange={e => setForm({ ...form, birth_date: e.target.value })} />
+                  </label>
+                  {approximate ?
+                    <label className="day-range">出生时间范围
+                      <button type="button" className="day-button" onClick={() => { setStartTime("00:00"); setEndTime("23:59"); }}>比较一整天</button>
+                    </label> :
+                    <label htmlFor="birth-time">出生时间
+                      <input id="birth-time" type="time" required value={form.birth_time} onChange={e => setForm({ ...form, birth_time: e.target.value })} />
+                    </label>}
+                </div>
+                {approximate && <div className="form-grid">
+                  <label htmlFor="range-start">最早时间<input id="range-start" type="time" required value={startTime} onChange={e => setStartTime(e.target.value)} /></label>
+                  <label htmlFor="range-end">最晚时间<input id="range-end" type="time" required value={endTime} onChange={e => setEndTime(e.target.value)} /></label>
+                </div>}
+                <button className="mode-link" type="button" aria-pressed={approximate} onClick={() => { setApproximate(!approximate); dispatch({ type: "RESET" }); }}>
+                  {approximate ? "改用准确时间" : "记不清时间？比较一个时段"}
+                </button>
+                {customZone ? <label htmlFor="birth-zone">出生地时区
+                  <select id="birth-zone" value={timezone} required onChange={e => setForm({ ...form, timezone_name: e.target.value })}>
+                    <option value="">请选择时区</option>
+                    <optgroup label="常用时区">{Object.entries(commonZones).map(([zone, name]) => <option key={zone} value={zone}>{name} · {zone}</option>)}</optgroup>
+                    <optgroup label="更多时区">{otherZones.map(zone => <option key={zone} value={zone}>{zone}</option>)}</optgroup>
+                  </select>
+                </label> : <div className="form-grid">
+                  <label htmlFor="birth-region">出生省份或地区
+                    <select id="birth-region" required value={birthRegion} onChange={e => {
+                      const next = e.target.value;
+                      const cities = cityOptionsForProvince(next);
+                      setBirthRegion(next);
+                      setBirthCity(cities.length === 1 ? cities[0] : "");
+                    }}>
+                      <option value="">请选择</option>
+                      {provinceGroups.map(group => <optgroup key={group.group} label={group.group}>
+                        {group.provinces.map(item => <option key={item.region} value={item.region}>{item.label}</option>)}
+                      </optgroup>)}
+                    </select>
+                  </label>
+                  <label htmlFor="birth-city">出生城市
+                    <select id="birth-city" required disabled={!birthRegion} value={birthCity} onChange={e => setBirthCity(e.target.value)}>
+                      <option value="">请选择</option>
+                      {cityOptionsForProvince(birthRegion).map(city => <option key={city} value={city}>{city}</option>)}
+                    </select>
+                  </label>
+                </div>}
+                <div className="zone-caption">
+                  {birthRegion && !customZone && <span>按{commonZones[timezone]}{timezone === "Asia/Shanghai" ? "" : "时间"}计算</span>}
+                  <button type="button" className="mode-link" onClick={() => {
+                    if (!customZone) setForm({ ...form, timezone_name: "" });
+                    setCustomZone(!customZone);
+                    dispatch({ type: "RESET" });
+                  }}>{customZone ? "按省市选择" : "海外出生或自选时区"}</button>
+                </div>
+                {!approximate && <label htmlFor="user-name"><span>昵称 <small>选填，仅用来区分不同的图</small></span>
+                  <input id="user-name" maxLength={40} autoComplete="off" value={form.user_name} onChange={e => setForm({ ...form, user_name: e.target.value })} />
+                </label>}
+                {!approximate && offsets.length === 2 && <label htmlFor="utc-offset">出生记录对应的时间
+                  <select id="utc-offset" required value={utcChoice} onChange={e => setUtcChoice(e.target.value)}>
+                    <option value="">请核对后选择</option>
+                    {offsets.map((offset, index) => <option key={offset} value={offset}>{index === 0 ? "回拨前" : "回拨后"} · UTC{offset}</option>)}
+                  </select>
+                </label>}
+                {state.error && !utcChoice && <p className="error-text" role="alert">{state.error}</p>}
+                <button className="primary-button" type="submit">
+                  {state.generating ? (approximate ? "正在比较各个时刻…" : "正在排盘…") : (approximate ? "查看时段对照" : "生成我的人类图")}
+                </button>
+              </fieldset>
+            </form>
+            <p className="intake-footnote">{approximate ? "只比较同一天内的采样结果，不会保存为个人图。" : "排盘无需登录。解读供自我观察，不用于诊断或预测。"}</p>
+          </section>
         </div>
-        <p className="intake-sub">输入出生信息，生成 BodyGraph，并查看身体、天赋、财富、关系和人生方向。</p>
-        <form onSubmit={handleCreateChart} className="birth-form">
-          <label htmlFor="user-name">
-            昵称
-            <input
-              id="user-name"
-              value={form.user_name}
-              onChange={(event) => {
-                const userName = event.currentTarget.value;
-                setForm((current) => ({ ...current, user_name: userName }));
-              }}
-            />
-          </label>
-          <label htmlFor="gender">
-            性别
-            <select
-              id="gender"
-              required
-              value={form.gender ?? ""}
-              onChange={(event) => {
-                const gender = event.currentTarget.value as ChartCreateInput["gender"];
-                setForm((current) => ({ ...current, gender }));
-              }}
-            >
-              <option value="">请选择</option>
-              <option value="female">女</option>
-              <option value="male">男</option>
-            </select>
-          </label>
-          <div className="form-grid">
-            <label htmlFor="birth-date">
-              出生日期
-              <input
-                id="birth-date"
-                required
-                type="date"
-                value={form.birth_date}
-                onInput={(event) => {
-                  const birthDate = event.currentTarget.value;
-                  setForm((current) => ({ ...current, birth_date: birthDate }));
-                }}
-              />
-            </label>
-            <label htmlFor="birth-time">
-              出生时间
-              <input
-                id="birth-time"
-                required
-                type="time"
-                value={form.birth_time}
-                onInput={(event) => {
-                  const birthTime = event.currentTarget.value;
-                  setForm((current) => ({ ...current, birth_time: birthTime }));
-                }}
-              />
-            </label>
-          </div>
-          <div className="form-grid">
-            <label htmlFor="birth-region">
-              出生省份
-              <select
-                id="birth-region"
-                required
-                value={birthRegion}
-                onChange={(event) => handleBirthRegionChange(event.target.value)}
-              >
-                <option value="">请选择省份</option>
-                {provinceGroups.map((group) => (
-                  <optgroup key={group.group} label={group.group}>
-                    {group.provinces.map((item) => (
-                      <option key={`${group.group}-${item.region}`} value={item.region}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </label>
-            <label htmlFor="birth-city">
-              出生城市
-              <select
-                id="birth-city"
-                required
-                disabled={!birthRegion}
-                value={birthCity}
-                onChange={(event) => handleBirthCityChange(event.target.value)}
-              >
-                <option value="">{birthRegion ? "请选择城市" : "先选省份"}</option>
-                {cityOptionsForProvince(birthRegion).map((city) => (
-                  <option key={`${birthRegion}-${city}`} value={city}>
-                    {city}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <button className="primary-button" disabled={state.generating} type="submit">
-            {state.generating ? "正在生成……" : "生成我的人类图"}
-          </button>
-        </form>
-        {state.error && <p className="error-text">{state.error}</p>}
-        <p className="intake-footnote">需要出生日期、出生时间和出生地，才能生成一份属于你的正式解读。</p>
-      </section>
-
-      {state.generating && <TransitionOverlay />}
-    </div>
+        <footer className="intake-footer">
+          <a href="/guide/">第一次看人类图 <span aria-hidden="true">↗</span></a>
+          <span>{PUBLIC_VERSION}</span>
+        </footer>
+      </main>
     </>
-  );
-}
-
-function TransitionOverlay() {
-  const [lineIndex, setLineIndex] = useState(0);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setLineIndex((prev) => (prev + 1) % transitionLines.length);
-    }, 2800);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  return (
-    <div className="transition-overlay" role="status">
-      <div className="breath-circle" />
-      <p className="transition-line">{transitionLines[lineIndex]}</p>
-    </div>
   );
 }

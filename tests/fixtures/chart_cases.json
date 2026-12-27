@@ -62,7 +62,7 @@
     },
     "expected": {
       "source_precision": "timezone-name",
-      "type": "pure-generator",
+      "type": "manifesting-generator",
       "authority": "solar-plexus",
       "profile": "4-6",
       "definition": "simple-split",

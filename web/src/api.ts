@@ -42,6 +42,7 @@ export type ChannelState = {
 
 export type HumanDesignChart = {
   summary: ChartSummary;
+  birth_datetime_utc: string;
   centers: CenterState[];
   channels: ChannelState[];
   activated_gates: Array<{ gate: number; theme: string; center: string }>;
@@ -55,6 +56,8 @@ export type HumanDesignChart = {
 export type SavedChartResponse = {
   chart_id: string;
   claim_token?: string;
+  calculation_version?: string | null;
+  birth_profile?: ChartCreateInput;
   user_name?: string;
   chart: HumanDesignChart;
   display_summary: {
@@ -310,8 +313,21 @@ export type ArchivedSession = {
   updated_at_utc: string;
 };
 
+const guestTokens = new Map<string, string>();
+
+export function useGuestToken(chartId: string, token: string) {
+  guestTokens.set(chartId, token);
+}
+
+function guestHeaders(chartId?: string): Record<string, string> {
+  const token = chartId && guestTokens.get(chartId);
+  return token ? { "X-Chart-Token": token } : {};
+}
+
 export async function createChart(input: ChartCreateInput): Promise<SavedChartResponse> {
-  return postJson("/api/charts", input);
+  const chart = await postJson<SavedChartResponse>("/api/charts", input);
+  if (chart.claim_token) useGuestToken(chart.chart_id, chart.claim_token);
+  return chart;
 }
 
 export async function fetchChart(chartId: string): Promise<SavedChartResponse> {
@@ -342,6 +358,7 @@ export async function fetchArchivedCharts(): Promise<ArchivedChart[]> {
 
 export async function claimGuestChart(chartId: string, token: string): Promise<void> {
   await postJson("/api/archive/claim", { chart_id: chartId, claim_token: token });
+  guestTokens.delete(chartId);
 }
 
 export async function fetchArchivedSessions(chartId: string): Promise<ArchivedSession[]> {
@@ -421,7 +438,8 @@ export async function createReadingVisual(
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, { credentials: "include" });
+  const chartId = path.match(/^\/api\/(?:archive\/)?charts\/(chart_[a-f0-9]+)(?:\/|$)/)?.[1];
+  const response = await fetch(`${API_BASE}${path}`, { credentials: "include", headers: guestHeaders(chartId) });
   const payload = await response.json();
   if (!response.ok) {
     const detail = payload?.detail;
@@ -440,7 +458,7 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...guestHeaders((body as {chart_id?: string}).chart_id) },
     body: JSON.stringify(body)
   });
   const payload = await response.json();
@@ -455,4 +473,19 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     throw new Error(message);
   }
   return payload as T;
+}
+
+export type TimeComparison = {
+  sample_count: number;
+  interval_minutes: number;
+  start: string;
+  end: string;
+  timezone_name: string;
+  facets: Array<{ key: string; stable: boolean; changes: Array<{ local: string; value: string }> }>;
+  stable_channels: string[];
+  variable_channels: string[];
+};
+
+export function compareTimes(birth_date: string, start_time: string, end_time: string, timezone_name: string): Promise<TimeComparison> {
+  return postJson("/api/time-window", { birth_date, start_time, end_time, timezone_name });
 }

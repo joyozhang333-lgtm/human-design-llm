@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from .channel_guides import CHANNEL_LINES
+from .channel_guides import CHANNEL_LINES, CHANNEL_PRACTICES
 from .glossary import display_planet
 from .labels import (
     CENTER_LABELS,
@@ -211,17 +211,9 @@ def _build_channel_note(channel) -> ChannelEnergyNote:
         channel.code,
         "这条线路会把两个中心的资源合成一种可以反复使用的能力",
     ).rstrip("。")
-    body_flow = (
-        f"{center_labels[0]}与{center_labels[1]}长期接通。现实里，它往往表现为：{core_expression}。"
-    )
-    expression = (
-        f"{channel.code}「{channel_name}」不是偶尔出现的状态，而是你在工作、关系和选择里会反复调用的能力。"
-        "成熟时，你不需要证明自己有这项能力，别人会从你处理问题的方式和结果里直接感受到它。"
-    )
-    practice = (
-        "回想最近三次你不费力却真正解决了问题的场景：记录这条能力怎样开始、帮助了谁、留下了什么结果。"
-        "只保留反复出现的部分，不用把每一次偶然表现都当成天赋。"
-    )
+    body_flow = f"这条通道连接{center_labels[0]}和{center_labels[1]}。"
+    expression = f"{core_expression}。"
+    practice = CHANNEL_PRACTICES.get(channel.code, "找两次相似的经历，看看结果有什么不同。")
     return ChannelEnergyNote(
         code=channel.code,
         label=channel_name,

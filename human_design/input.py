@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -85,7 +85,7 @@ class NominatimLocationResolver:
 
 
 def parse_birth_datetime(raw: str) -> datetime:
-    value = datetime.fromisoformat(raw)
+    _, value = _coerce_birth_time(raw)
     return normalize_datetime(value)
 
 
@@ -147,7 +147,7 @@ def normalize_birth_time_range(
 
     _, start_value = _coerce_birth_time(start_birth_time)
     _, end_value = _coerce_birth_time(end_birth_time)
-    _validate_range_endpoints(start_value, end_value)
+    _validate_range_endpoints(start_value, end_value, timezone_name)
 
     resolved = _resolve_timezone(
         start_value,
@@ -160,14 +160,27 @@ def normalize_birth_time_range(
 
     localized_start = _localize_datetime(start_value, resolved.timezone_name)
     localized_end = _localize_datetime(end_value, resolved.timezone_name)
-    if localized_end < localized_start:
+    if start_value.tzinfo and end_value.tzinfo and start_value.utcoffset() != end_value.utcoffset():
+        # The two offsets alone cannot tell us where in the interval the clock changed.
+        zone = _load_zoneinfo(timezone_name or resolved.timezone_name)
+        for endpoint in (localized_start, localized_end):
+            if endpoint.astimezone(UTC).astimezone(zone).utcoffset() != endpoint.utcoffset():
+                raise InputNormalizationError("时间范围两端的 UTC 偏移与所选时区不符，请核对。")
+        localized_start = localized_start.astimezone(zone)
+        resolved = ResolvedTimezone(zone.key, "explicit-offset", (), None)
+
+    start_utc = localized_start.astimezone(UTC)
+    end_utc = localized_end.astimezone(UTC)
+    if end_utc < start_utc:
         raise InputNormalizationError("出生时间区间的结束时间不能早于开始时间。")
 
+    # Step over elapsed time. Local arithmetic would invent spring-gap times
+    # and drop the second occurrence of each repeated autumn clock reading.
     samples = tuple(
-        _build_normalized_sample(sample_time, resolved)
+        _build_normalized_sample(sample_time.astimezone(localized_start.tzinfo), resolved)
         for sample_time in _iterate_range_samples(
-            localized_start,
-            localized_end,
+            start_utc,
+            end_utc,
             interval_minutes=interval_minutes,
         )
     )
@@ -178,7 +191,12 @@ def _coerce_birth_time(value: str | datetime) -> tuple[str, datetime]:
     if isinstance(value, datetime):
         raw = value.isoformat()
         return raw, value
-    return value, datetime.fromisoformat(value)
+    # datetime.fromisoformat silently treats a date alone as midnight.
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return value, datetime.fromisoformat(value)
+    raise InputNormalizationError("请填写出生时间。只知道日期时，无法生成正式人类图。")
 
 
 def _build_normalized_sample(
@@ -200,7 +218,9 @@ def _build_normalized_sample(
     )
 
 
-def _validate_range_endpoints(start_value: datetime, end_value: datetime) -> None:
+def _validate_range_endpoints(
+    start_value: datetime, end_value: datetime, timezone_name: str | None
+) -> None:
     if (start_value.tzinfo is None) != (end_value.tzinfo is None):
         raise InputNormalizationError(
             "区间开始和结束时间必须同时带时区，或同时不带时区。"
@@ -208,9 +228,11 @@ def _validate_range_endpoints(start_value: datetime, end_value: datetime) -> Non
     if start_value.tzinfo is not None and end_value.tzinfo is not None:
         start_offset = start_value.utcoffset()
         end_offset = end_value.utcoffset()
-        if start_offset != end_offset:
+        if start_offset != end_offset and not timezone_name and not (
+            isinstance(start_value.tzinfo, ZoneInfo) and start_value.tzinfo == end_value.tzinfo
+        ):
             raise InputNormalizationError(
-                "带显式 offset 的区间开始和结束时间当前必须使用同一个 offset；若跨 DST，改用无 offset 时间并配合 --timezone。"
+                "时间范围两端的 UTC 偏移不同，请指定当地的 IANA 时区。"
             )
 
 
@@ -322,14 +344,30 @@ def _resolve_timezone_from_coordinates(location: InputLocation) -> str:
 
 def _localize_datetime(value: datetime, timezone_name: str) -> datetime:
     if value.tzinfo is not None:
+        if isinstance(value.tzinfo, ZoneInfo):
+            roundtrip = value.astimezone(UTC).astimezone(value.tzinfo)
+            if roundtrip.replace(tzinfo=None) != value.replace(tzinfo=None):
+                raise InputNormalizationError("当地时钟在这段时间向前调过，这个时刻不存在。请核对出生时间。")
         return value
-    return value.replace(tzinfo=_load_zoneinfo(timezone_name))
+    zone = _load_zoneinfo(timezone_name)
+    first = value.replace(tzinfo=zone, fold=0)
+    second = value.replace(tzinfo=zone, fold=1)
+    if first.utcoffset() == second.utcoffset():
+        return first
+    # ZoneInfo accepts both nonexistent and repeated local times. Round-trip
+    # via UTC to distinguish a gap (no valid instant) from a fold (two).
+    if first.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != value:
+        raise InputNormalizationError("当地时钟在这段时间向前调过，这个时刻不存在。请核对出生时间。")
+    offsets = " 或 ".join(f"UTC{dt.isoformat()[-6:]}" for dt in (first, second))
+    raise InputNormalizationError(
+        f"当地时钟曾回拨，这个时刻出现了两次。请核对出生记录，明确选择 {offsets} 对应的时间。"
+    )
 
 
 def _load_zoneinfo(timezone_name: str) -> ZoneInfo:
     try:
         return ZoneInfo(timezone_name)
-    except ZoneInfoNotFoundError as exc:
+    except (ZoneInfoNotFoundError, ValueError) as exc:
         raise InputNormalizationError(
             f"无法识别时区：{timezone_name}。请传入合法的 IANA 时区，例如 Asia/Shanghai。"
         ) from exc

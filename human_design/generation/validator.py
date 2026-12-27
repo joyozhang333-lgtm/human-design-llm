@@ -8,12 +8,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from ..labels import AUTHORITY_LABELS, AUTHORITY_PROFESSIONAL_LABELS, TYPE_LABELS
 from .facts import ChartFacts
 
-GATE_RE = re.compile(r"(\d{1,2})\s*号?\s*闸门")
-# Models commonly omit a leading zero (2-14). Canonicalise both forms before
-# comparing with the chart whitelist so invented pairs cannot bypass validation.
-CHANNEL_RE = re.compile(r"(?<!\d)(\d{1,2})\s*-\s*(\d{1,2})(?!\d)")
+GATE_RE = re.compile(r"(?<!\d)(\d{1,3})\s*号?\s*闸门|闸门\s*[：:]?\s*(\d{1,3})(?!\d)")
+# Channels are undirected. Accept common typography and unpadded numbers.
+CHANNEL_RE = re.compile(r"(?<![\d-])(\d{1,2})\s*[-‐‑–—－]\s*(\d{1,2})(?!\d|\s*(?:天|周|人|个|次|小时|分钟|岁|年|月|日|点|%))")
+TYPE_RE = re.compile(
+    r"(?:你是(?:一位|一个)?|你的类型(?:是|为|[：:])|作为)\s*(精神型投射者|投射者|显示生产者|纯生产者|生产者|显示者|反映者)"
+)
+PROFILE_RE = re.compile(r"(?:人生角色(?:是|为|[：:])?|你是)\s*([1-6])\s*[/／]\s*([1-6])")
+CHINESE_AUTHORITY_RE = re.compile("|".join(set(AUTHORITY_LABELS.values())))
 ENGLISH_TERM_RE = re.compile(r"[A-Za-z]{3,}|[♃♄⛢♅⊕☊☋☉☽☿♀♂♆♇]")
 INVENTED_COMPOSITE_RE = re.compile(
     r"(?:由\s*)?(?:\d{1,2}(?:\s*号?\s*闸门)?\s*[、，,]\s*){2,}"
@@ -25,23 +30,9 @@ DEFINED_CHANNEL_ACTIVATION_RE = re.compile(
     r"|(?:邀请|认可)[^。！？\n]{0,20}(?:才会|才能|之后)[^。！？\n]{0,10}(?:激活|启动)[^。！？\n]{0,8}(?:通道|这条能力)"
 )
 AUTHORITY_TERM_RE = re.compile(
-    r"\b(?:Sacral|Emotional|Splenic|Ego(?:\s+(?:Manifested|Projected))?|Self-Projected|Environmental|Lunar)\s+Authority\b",
+    r"(?<![A-Za-z-])(?:Sacral|Emotional|Splenic|Ego(?:\s+(?:Manifested|Projected))?|Self-Projected|Environmental|Lunar)\s+Authority(?![A-Za-z])",
     re.IGNORECASE,
 )
-EXPECTED_AUTHORITY_TERMS = {
-    "sacral": "Sacral Authority",
-    "solar-plexus": "Emotional Authority",
-    "emotional": "Emotional Authority",
-    "splenic": "Splenic Authority",
-    "ego": "Ego Authority",
-    "ego-manifested": "Ego Manifested Authority",
-    "ego-projected": "Ego Projected Authority",
-    "self-projected": "Self-Projected Authority",
-    "mental": "Environmental Authority",
-    "outer-authority": "Environmental Authority",
-    "lunar": "Lunar Authority",
-}
-
 POLLUTION = (
     "chart facts",
     "prompt",
@@ -107,16 +98,17 @@ def validate(text: str, facts: ChartFacts) -> ValidationResult:
     whitelist = facts.whitelist
 
     for match in GATE_RE.finditer(body):
-        gate = int(match.group(1))
+        gate = int(match.group(1) or match.group(2))
         if gate not in whitelist.gate_nums:
-            violations.append(("fabricated_gate", match.group(1)))
+            violations.append(("fabricated_gate", str(gate)))
     for match in CHANNEL_RE.finditer(body):
         code = f"{int(match.group(1)):02d}-{int(match.group(2)):02d}"
-        if code not in whitelist.channel_codes:
+        reverse = f"{int(match.group(2)):02d}-{int(match.group(1)):02d}"
+        if code not in whitelist.channel_codes and reverse not in whitelist.channel_codes:
             violations.append(("fabricated_channel", code))
 
     scrubbed = strip_user_terms(body, facts.user_term_whitelist)
-    expected_authority = EXPECTED_AUTHORITY_TERMS.get(facts.authority_code)
+    expected_authority = AUTHORITY_PROFESSIONAL_LABELS.get(facts.authority_code)
     if expected_authority:
         # Exact Authority names are intentionally kept in English in the product UI.
         scrubbed = re.sub(re.escape(expected_authority), "", scrubbed, flags=re.IGNORECASE)
@@ -141,10 +133,32 @@ def validate(text: str, facts: ChartFacts) -> ValidationResult:
         activation_conflict = DEFINED_CHANNEL_ACTIVATION_RE.search(body)
         if activation_conflict:
             violations.append(("defined_channel_activation_conflict", activation_conflict.group()))
+    violations.extend(_identity_conflicts(body, facts))
     violations.extend(_authority_name_conflicts(body, facts))
     violations.extend(_strategy_authority_conflicts(body, facts))
 
     return ValidationResult(violations=tuple(violations))
+
+
+def _identity_conflicts(body: str, facts: ChartFacts) -> list[tuple[str, str]]:
+    """Only check explicit claims. A question or a comparison can mention other types."""
+    conflicts = []
+    allowed_types = {TYPE_LABELS.get(facts.type_code, facts.type_cn)}
+    if "生产者" in facts.type_cn:
+        allowed_types.add("生产者")
+    if "投射者" in facts.type_cn:
+        allowed_types.add("投射者")
+    if any(match.group(1) not in allowed_types for match in TYPE_RE.finditer(body)):
+        conflicts.append(("chart_conflict", f"类型应为{facts.type_cn}"))
+    if any("-".join(match.groups()) != facts.profile_code for match in PROFILE_RE.finditer(body)):
+        conflicts.append(("chart_conflict", f"人生角色应为{facts.profile_cn}"))
+    for name in (*facts.open_centers_cn, *facts.defined_centers_cn):
+        defined = name in facts.defined_centers_cn
+        wrong = r"(?:开放|未定义|没有定义)" if defined else r"(?:已定义|有定义)"
+        if re.search(rf"{re.escape(name)}\s*(?:是|为|属于|[：:])?\s*{wrong}|(?<!没){wrong}的{re.escape(name)}", body):
+            state = "已定义" if defined else "未定义"
+            conflicts.append(("chart_conflict", f"{name}应为{state}"))
+    return conflicts
 
 
 def _strategy_authority_conflicts(body: str, facts: ChartFacts) -> list[tuple[str, str]]:
@@ -173,9 +187,12 @@ def _strategy_authority_conflicts(body: str, facts: ChartFacts) -> list[tuple[st
 
 
 def _authority_name_conflicts(body: str, facts: ChartFacts) -> list[tuple[str, str]]:
-    expected = EXPECTED_AUTHORITY_TERMS.get(facts.authority_code)
+    expected = AUTHORITY_PROFESSIONAL_LABELS.get(facts.authority_code)
     if not expected:
         return []
+    for match in CHINESE_AUTHORITY_RE.finditer(body):
+        if match.group() != facts.authority_cn:
+            return [("authority_name_conflict", f"{match.group()} -> {expected}")]
     for match in AUTHORITY_TERM_RE.finditer(body):
         if match.group().lower() != expected.lower():
             return [("authority_name_conflict", f"{match.group()} -> {expected}")]
@@ -198,6 +215,8 @@ def build_repair_instruction(violations: tuple[tuple[str, str], ...]) -> str:
             lines.append("- 你写了可以整句套给任何人的模板句，请删掉，换成只对这个人成立的具体表达。")
         elif kind == "anxiety_or_determinism":
             lines.append("- 你写了决定论或制造焦虑的表达，请改成或然语气（可能/常常/更容易）。")
+        elif kind == "chart_conflict":
+            lines.append(f"- 盘面信息有误，{detail}。根据正确的事实重新判断，删去不再成立的推论。")
         elif kind == "strategy_conflict":
             lines.append(f"- {detail}。生产者等待的是现实刺激后的身体回应，不是投射者式等待邀请，请重写。")
         elif kind == "authority_conflict":

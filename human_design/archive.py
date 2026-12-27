@@ -7,12 +7,12 @@ readings, reports and conversations are authenticated and encrypted as one paylo
 from __future__ import annotations
 
 import hashlib
-import fcntl
 import json
 import os
 import sqlite3
 import stat
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import fields, is_dataclass
 from pathlib import Path
 from types import UnionType
@@ -22,6 +22,29 @@ from cryptography.fernet import Fernet
 from fastapi import HTTPException
 
 from .web_models import SavedChart
+
+
+_guest_digest: ContextVar[str | None] = ContextVar("guest_chart_digest", default=None)
+
+
+@contextmanager
+def guest_chart_access(token: str | None):
+    """Keep the guest credential request-local, including in FastAPI worker threads."""
+    context = _guest_digest.set(hashlib.sha256(token.encode()).hexdigest() if token else None)
+    try:
+        yield
+    finally:
+        _guest_digest.reset(context)
+
+
+# A guest must present the credential of the parent chart, including when the URL
+# only identifies a child resource. SQL equality deliberately rejects NULL digests.
+_READABLE_DOCUMENTS = """
+    SELECT doc.payload FROM documents AS doc
+    JOIN documents AS parent ON parent.kind='chart' AND parent.document_id=doc.chart_id
+    WHERE doc.owner_user_id IS parent.owner_user_id AND parent.owner_user_id IS ?
+      AND (parent.owner_user_id IS NOT NULL OR parent.claim_digest=?)
+"""
 
 
 class EncryptedArchive:
@@ -68,6 +91,8 @@ class EncryptedArchive:
 
         The OS releases the lock if a worker dies during model generation.
         """
+        import fcntl  # Only the persistent, multi-worker server uses POSIX file locks.
+
         name = hashlib.sha256(session_id.encode()).hexdigest() + ".lock"
         descriptor = os.open(self.lock_dir / name, os.O_CREAT | os.O_RDWR, 0o600)
         try:
@@ -101,38 +126,40 @@ class EncryptedArchive:
         updated_at_utc: str | None = None,
     ) -> None:
         with self._connect() as db:
-            parent = db.execute(
-                "SELECT owner_user_id FROM documents WHERE kind='chart' AND document_id=?", (chart_id,)
-            ).fetchone()
-            if parent is None or parent["owner_user_id"] != owner_user_id:
-                raise HTTPException(status_code=404, detail="人类图不存在。")
-            db.execute(
+            # Check ownership in the same statement as the write. Claiming a chart
+            # while an answer is in flight must never restore guest ownership.
+            saved = db.execute(
                 """INSERT INTO documents
                    (kind, document_id, chart_id, owner_user_id, claim_digest, created_at_utc, updated_at_utc, payload)
-                   VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
+                   SELECT ?, ?, document_id, owner_user_id, NULL, ?, ?, ? FROM documents
+                   WHERE kind='chart' AND document_id=? AND owner_user_id IS ?
+                     AND (owner_user_id IS NOT NULL OR claim_digest=?)
                    ON CONFLICT(kind, document_id) DO UPDATE SET
-                   owner_user_id=excluded.owner_user_id,
                    updated_at_utc=excluded.updated_at_utc,
-                   payload=excluded.payload""",
-                (kind, document_id, chart_id, owner_user_id, created_at_utc, updated_at_utc or created_at_utc, self._encrypt(payload)),
-            )
+                   payload=excluded.payload
+                   WHERE documents.chart_id=excluded.chart_id
+                     AND documents.owner_user_id IS excluded.owner_user_id""",
+                (kind, document_id, created_at_utc, updated_at_utc or created_at_utc,
+                 self._encrypt(payload), chart_id, owner_user_id, _guest_digest.get()),
+            ).rowcount
+            if not saved:
+                raise HTTPException(status_code=404, detail="人类图不存在。")
 
     def load_document(self, kind: str, document_id: str, owner_user_id: str | None) -> dict[str, Any] | None:
         with self._connect() as db:
             row = db.execute(
-                "SELECT owner_user_id, payload FROM documents WHERE kind=? AND document_id=?",
-                (kind, document_id),
+                _READABLE_DOCUMENTS + " AND doc.kind=? AND doc.document_id=?",
+                (owner_user_id, _guest_digest.get(), kind, document_id),
             ).fetchone()
-        if row is None or row["owner_user_id"] != owner_user_id:
+        if row is None:
             return None
         return self._decrypt(row["payload"])
 
     def list_documents(self, kind: str, chart_id: str, owner_user_id: str | None) -> list[dict[str, Any]]:
         with self._connect() as db:
             rows = db.execute(
-                """SELECT payload FROM documents WHERE kind=? AND chart_id=?
-                   AND owner_user_id IS ? ORDER BY updated_at_utc DESC""",
-                (kind, chart_id, owner_user_id),
+                _READABLE_DOCUMENTS + " AND doc.kind=? AND doc.chart_id=? ORDER BY doc.updated_at_utc DESC",
+                (owner_user_id, _guest_digest.get(), kind, chart_id),
             ).fetchall()
         return [self._decrypt(row["payload"]) for row in rows]
 
