@@ -176,7 +176,7 @@
 
 ```json
 {
-  "product_version": "0.8.0",
+  "product_version": "0.8.1",
   "map_type": "wealth",
   "title": "财富报告",
   "description": "...",
