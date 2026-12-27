@@ -1,6 +1,7 @@
 import { FormEvent, RefObject, useEffect, useRef, useState } from "react";
 import {
   askQuestion,
+  ArchivedSession,
   ChatEntrySource,
   createInterpretationMap,
   InterpretationMapItem,
@@ -133,10 +134,11 @@ type ChatContext = {
 type ReadingFlowProps = {
   chart: SavedChartResponse;
   reading: MainReadingResponse;
+  initialSessions?: ArchivedSession[];
   onReset: () => void;
 };
 
-export function ReadingFlow({ chart, reading, onReset }: ReadingFlowProps) {
+export function ReadingFlow({ chart, reading, initialSessions = [], onReset }: ReadingFlowProps) {
   const [reportKey, setReportKey] = useState<string | null>(null);
   const [report, setReport] = useState<InterpretationMapResponse | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
@@ -144,8 +146,9 @@ export function ReadingFlow({ chart, reading, onReset }: ReadingFlowProps) {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatContext, setChatContext] = useState<ChatContext | null>(null);
   const [question, setQuestion] = useState("");
-  const [chatSessionId, setChatSessionId] = useState<string | undefined>();
-  const [chatLines, setChatLines] = useState<ChatLine[]>([]);
+  const [sessions, setSessions] = useState<ArchivedSession[]>(initialSessions);
+  const [chatSessionId, setChatSessionId] = useState<string | undefined>(initialSessions[0]?.session_id);
+  const [chatLines, setChatLines] = useState<ChatLine[]>(initialSessions[0]?.messages || []);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
   const [aiConsent, setAiConsent] = useState(false);
@@ -264,6 +267,7 @@ export function ReadingFlow({ chart, reading, onReset }: ReadingFlowProps) {
       );
       setChatSessionId(response.session_id);
       setChatLines(response.session.messages);
+      setSessions((current) => [response.session, ...current.filter((item) => item.session_id !== response.session_id)]);
     } catch (error) {
       setChatLines((current) => {
         const last = current.at(-1);
@@ -291,6 +295,24 @@ export function ReadingFlow({ chart, reading, onReset }: ReadingFlowProps) {
       chatContext?.suggestedQuestion === nextQuestion ? "followup_button" : "chat_input",
       chatContext?.mapType
     );
+  }
+
+  function selectSession(session: ArchivedSession) {
+    if (chatBusy) return;
+    setChatSessionId(session.session_id);
+    setChatLines(session.messages);
+    setChatContext(null);
+    setQuestion("");
+    setChatError(null);
+  }
+
+  function startNewSession() {
+    if (chatBusy) return;
+    setChatSessionId(undefined);
+    setChatLines([]);
+    setChatContext(null);
+    setQuestion("");
+    setChatError(null);
   }
 
   return (
@@ -333,6 +355,8 @@ export function ReadingFlow({ chart, reading, onReset }: ReadingFlowProps) {
           open={chatOpen}
           context={chatContext}
           lines={chatLines}
+          sessions={sessions}
+          selectedSessionId={chatSessionId}
           question={question}
           busy={chatBusy}
           error={chatError}
@@ -348,6 +372,8 @@ export function ReadingFlow({ chart, reading, onReset }: ReadingFlowProps) {
             openConsultation(context, next);
             if (aiConsent) void sendQuestion(next, null, "chat_input", reportKey ?? null);
           }}
+          onSelectSession={selectSession}
+          onNewSession={startNewSession}
         />
       </div>
     </div>
@@ -537,6 +563,8 @@ type ConsultationProps = {
   open: boolean;
   context: ChatContext | null;
   lines: ChatLine[];
+  sessions: ArchivedSession[];
+  selectedSessionId?: string;
   question: string;
   busy: boolean;
   error: string | null;
@@ -548,9 +576,11 @@ type ConsultationProps = {
   onClose: () => void;
   onClearContext: () => void;
   onPrompt: (question: string) => void;
+  onSelectSession: (session: ArchivedSession) => void;
+  onNewSession: () => void;
 };
 
-function Consultation({ open, context, lines, question, busy, error, aiConsent, endRef, onQuestionChange, onConsentChange, onSubmit, onClose, onClearContext, onPrompt }: ConsultationProps) {
+function Consultation({ open, context, lines, sessions, selectedSessionId, question, busy, error, aiConsent, endRef, onQuestionChange, onConsentChange, onSubmit, onClose, onClearContext, onPrompt, onSelectSession, onNewSession }: ConsultationProps) {
   const prompts = ["我总在什么情况下做错决定？", "怎样判断一个机会值不值得投入？", "我的天赋怎样练成稳定能力？"];
   return (
     <aside className={open ? "consultation open" : "consultation"} aria-label="人类图咨询" aria-hidden={!open}>
@@ -558,9 +588,30 @@ function Consultation({ open, context, lines, question, busy, error, aiConsent, 
         <div><h2>和咨询师聊聊</h2><p>从一件真实发生的事开始。</p></div>
         <button type="button" onClick={onClose}>返回</button>
       </header>
-      {context && (
-        <div className="conversation-context"><div><span>正在聊</span><strong>{context.title}</strong></div><button type="button" onClick={onClearContext} aria-label="清除当前话题">×</button></div>
-      )}
+      <div className="consultation-context-area">
+        {context && (
+          <div className="conversation-context"><div><span>正在聊</span><strong>{context.title}</strong></div><button type="button" onClick={onClearContext} aria-label="清除当前话题">×</button></div>
+        )}
+        {sessions.length > 0 && (
+          <details className="conversation-sessions">
+            <summary>{`对话记录（${sessions.length}）`}</summary>
+            <div className="conversation-session-list">
+              {sessions.map((session, index) => (
+                <button
+                  type="button"
+                  key={session.session_id}
+                  disabled={busy}
+                  aria-current={selectedSessionId === session.session_id ? "true" : undefined}
+                  onClick={() => onSelectSession(session)}
+                >
+                  {`对话 ${sessions.length - index} · ${new Date(session.updated_at_utc).toLocaleDateString("zh-CN")}`}
+                </button>
+              ))}
+              <button type="button" disabled={busy} onClick={onNewSession}>新对话</button>
+            </div>
+          </details>
+        )}
+      </div>
       <div className="chat-history" aria-live="polite">
         {lines.length === 0 ? (
           <div className="chat-start">

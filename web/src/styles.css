@@ -64,6 +64,121 @@ summary {
 
 /* Intake */
 
+.account-panel {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  border-bottom: 1px solid var(--soft-line);
+  background: #fff;
+}
+
+.account-panel-bar {
+  max-width: var(--wide);
+  min-height: 44px;
+  margin: auto;
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+
+.account-panel button {
+  min-height: 44px;
+  border: 0;
+  background: none;
+  color: var(--blue);
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.account-panel button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.account-panel-content {
+  max-width: var(--reading);
+  max-height: 65dvh;
+  margin: auto;
+  padding: 18px 20px 28px;
+  overflow: auto;
+  border-top: 1px solid var(--soft-line);
+}
+
+.account-panel-content > p,
+.account-section > p {
+  margin: 0 0 16px;
+  color: var(--secondary);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.account-section {
+  margin: 12px 0 20px;
+}
+
+.account-section h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+  min-height: 50px;
+  border-bottom: 1px solid var(--soft-line);
+  font-size: 14px;
+}
+
+.account-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-login {
+  display: grid;
+  gap: 8px;
+  max-width: 360px;
+}
+
+.account-login label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.account-login input {
+  width: 100%;
+  min-height: 48px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+.account-login > button[type="submit"] {
+  background: var(--blue);
+  border-radius: 10px;
+  color: #fff;
+  font-weight: 600;
+}
+
+.account-panel .account-logout,
+.account-panel .account-secondary {
+  color: var(--secondary);
+}
+
+.account-panel + .reading-shell .reading-topbar {
+  top: 44px;
+}
+
 .intake-stage {
   min-height: 100vh;
   display: grid;
@@ -1079,6 +1194,50 @@ summary {
   line-height: 1;
 }
 
+.conversation-sessions {
+  border-bottom: 1px solid var(--soft-line);
+  padding: 0 22px;
+}
+
+.conversation-sessions summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--secondary);
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.conversation-session-list {
+  max-height: 168px;
+  overflow: auto;
+  padding-bottom: 8px;
+}
+
+.conversation-session-list button {
+  width: 100%;
+  min-height: 44px;
+  display: block;
+  border: 0;
+  border-top: 1px solid var(--soft-line);
+  padding: 9px 4px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 13px;
+  text-align: left;
+}
+
+.conversation-session-list button[aria-current="true"] {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.conversation-session-list button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 .chat-history {
   min-height: 0;
   overflow-y: auto;
@@ -1291,7 +1450,7 @@ summary {
 
   .consultation.open {
     position: fixed;
-    inset: 58px 0 0;
+    inset: 102px 0 0;
     z-index: 25;
     height: auto;
     border-left: 0;
@@ -1525,7 +1684,7 @@ summary {
   }
 
   .consultation.open {
-    inset: 56px 0 0;
+    inset: 100px 0 0;
   }
 
   .consultation-header,

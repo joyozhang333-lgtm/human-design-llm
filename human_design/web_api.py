@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import os
 import re
+import secrets
+import threading
+from contextlib import contextmanager
+from pathlib import Path
 from datetime import date, time
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Response
+from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from .account_auth import current_account_id, require_account_id
+from .archive import EncryptedArchive, decode_dataclass
 from .body_energy import build_body_energy_profile
 from .bodygraph import render_bodygraph_svg
 from .deep_synthesis import build_deep_synthesis_profile
@@ -142,35 +149,116 @@ class ImageGenerationRequest(BaseModel):
     aspect_ratio: str = Field(default="3:4", max_length=12)
 
 
+class ClaimChartRequest(BaseModel):
+    chart_id: str
+    claim_token: str
+
+
 class HumanDesignWebStore:
-    def __init__(self) -> None:
+    def __init__(self, archive: EncryptedArchive | None = None) -> None:
+        self.archive = archive
         self.charts: dict[str, SavedChart] = {}
         self.reports: dict[str, ReportPackage] = {}
         self.sessions: dict[str, ChatSession] = {}
         self.visuals: dict[str, GeneratedVisual] = {}
+        self.readings: dict[str, dict[str, Any]] = {}
+        self.reading_books: dict[str, dict[str, Any]] = {}
+        self.details: dict[tuple[str, str], dict[str, Any]] = {}
+        self.maps: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._local_session_locks: dict[str, threading.RLock] = {}
+        self._local_locks_guard = threading.Lock()
 
-    def save_chart(self, chart: SavedChart) -> None:
+    @contextmanager
+    def session_lock(self, session_id: str):
+        if self.archive:
+            with self.archive.session_lock(session_id):
+                yield
+            return
+        with self._local_locks_guard:
+            lock = self._local_session_locks.setdefault(session_id, threading.RLock())
+        with lock:
+            yield
+
+    @classmethod
+    def from_environment(cls) -> "HumanDesignWebStore":
+        mode = os.getenv("HD_ARCHIVE_MODE", "production").strip().lower()
+        key = os.getenv("HD_ARCHIVE_KEY", "")
+        path = os.getenv("HD_ARCHIVE_DB_PATH", "")
+        if mode == "guest-dev":
+            if key or path:
+                raise RuntimeError("guest-dev mode must not set HD_ARCHIVE_KEY or HD_ARCHIVE_DB_PATH")
+            return cls()
+        if mode != "production":
+            raise RuntimeError("HD_ARCHIVE_MODE must be production or guest-dev")
+        if not key or not path:
+            raise RuntimeError("Production requires both HD_ARCHIVE_DB_PATH and HD_ARCHIVE_KEY")
+        if not Path(path).is_absolute():
+            raise RuntimeError("HD_ARCHIVE_DB_PATH must be an absolute path outside the release")
+        if Path(path).resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+            raise RuntimeError("HD_ARCHIVE_DB_PATH must be outside the application release")
+        return cls(EncryptedArchive(path, key))
+
+    def save_chart(self, chart: SavedChart, user_id: str | None = None) -> str | None:
+        claim_token = secrets.token_urlsafe(32) if self.archive and user_id is None else None
+        if self.archive:
+            self.archive.save_chart(chart, user_id, claim_token)
         self.charts[chart.chart_id] = chart
+        return claim_token
 
-    def get_chart(self, chart_id: str) -> SavedChart:
-        chart = self.charts.get(chart_id)
+    def get_chart(self, chart_id: str, user_id: str | None = None) -> SavedChart:
+        if self.archive:
+            payload = self.archive.load_document("chart", chart_id, user_id)
+            if payload:
+                try:
+                    chart = decode_dataclass(SavedChart, payload)
+                except (KeyError, TypeError):
+                    # If a later release changes the chart dataclass, retain the
+                    # archived SVG and artifacts while rebuilding current engine data.
+                    profile = payload["birth_profile"]
+                    birth_datetime = _compose_birth_datetime(profile["birth_date"], profile.get("birth_time"))
+                    normalized = normalize_birth_input(
+                        birth_datetime,
+                        timezone_name=profile.get("timezone_name"),
+                        city=profile.get("city"),
+                        region=profile.get("region"),
+                        country=profile.get("country"),
+                    )
+                    chart = SavedChart(
+                        chart_id=payload["chart_id"],
+                        user_name=payload.get("user_name"),
+                        birth_profile=decode_dataclass(BirthProfile, profile),
+                        chart=calculate_chart(normalized),
+                        bodygraph_svg_url=payload["bodygraph_svg_url"],
+                        bodygraph_svg=payload["bodygraph_svg"],
+                        created_at_utc=payload["created_at_utc"],
+                    )
+            else:
+                chart = None
+        else:
+            chart = self.charts.get(chart_id)
         if chart is None:
             raise HTTPException(status_code=404, detail={"code": "chart_not_found", "message": "没有找到这张人类图。"})
         return chart
 
-    def save_report(self, report: ReportPackage) -> None:
+    def save_report(self, report: ReportPackage, user_id: str | None = None) -> None:
+        if self.archive:
+            self.archive.save_document("report", report.report_id, report.chart_id, user_id, report.to_dict(), report.created_at_utc)
         self.reports[report.report_id] = report
 
-    def get_session(self, session_id: str | None, chart_id: str, focus: str) -> ChatSession:
-        next_session_id = session_id
-        if session_id and session_id in self.sessions:
-            session = self.sessions[session_id]
-            if session.chart_id == chart_id:
-                return session
-            next_session_id = None
+    def get_session(self, session_id: str | None, chart_id: str, focus: str, user_id: str | None = None) -> ChatSession:
+        if session_id:
+            if self.archive:
+                payload = self.archive.load_document("session", session_id, user_id)
+                session = decode_dataclass(ChatSession, payload) if payload else None
+            else:
+                session = self.sessions.get(session_id)
+            if session is not None:
+                # A foreign session id must never be reused as an overwrite target.
+                if session.chart_id == chart_id:
+                    return session
         now = utc_now_iso()
         return ChatSession(
-            session_id=next_session_id or f"session_{uuid4().hex}",
+            session_id=f"session_{uuid4().hex}",
             chart_id=chart_id,
             focus=focus,
             messages=(),
@@ -178,15 +266,59 @@ class HumanDesignWebStore:
             updated_at_utc=now,
         )
 
-    def save_session(self, session: ChatSession) -> None:
+    def save_session(self, session: ChatSession, user_id: str | None = None) -> None:
+        if self.archive:
+            self.archive.save_document("session", session.session_id, session.chart_id, user_id, session.to_dict(), session.created_at_utc, session.updated_at_utc)
         self.sessions[session.session_id] = session
 
-    def save_visual(self, visual: GeneratedVisual) -> None:
+    def save_visual(self, visual: GeneratedVisual, user_id: str | None = None) -> None:
+        if self.archive:
+            self.archive.save_document("visual", visual.image_id, visual.chart_id, user_id, visual.to_dict(), visual.created_at_utc)
         self.visuals[visual.image_id] = visual
+
+    def save_reading(self, chart_id: str, reading: dict[str, Any], user_id: str | None = None) -> None:
+        if self.archive:
+            self.archive.save_document("main_reading", chart_id, chart_id, user_id, reading, utc_now_iso())
+        self.readings[chart_id] = reading
+
+    def get_reading(self, chart_id: str, user_id: str | None = None) -> dict[str, Any] | None:
+        if self.archive:
+            return self.archive.load_document("main_reading", chart_id, user_id)
+        return self.readings.get(chart_id)
+
+    def save_reading_book(self, chart_id: str, book: dict[str, Any], user_id: str | None = None) -> None:
+        if self.archive:
+            self.archive.save_document("reading_book", chart_id, chart_id, user_id, book, utc_now_iso())
+        self.reading_books[chart_id] = book
+
+    def get_reading_book(self, chart_id: str, user_id: str | None = None) -> dict[str, Any] | None:
+        if self.archive:
+            return self.archive.load_document("reading_book", chart_id, user_id)
+        return self.reading_books.get(chart_id)
+
+    def save_detail(self, chart_id: str, key: str, detail: dict[str, Any], user_id: str | None = None) -> None:
+        if self.archive:
+            self.archive.save_document("detail_reading", f"{chart_id}:{key}", chart_id, user_id, detail, utc_now_iso())
+        self.details[(chart_id, key)] = detail
+
+    def get_detail(self, chart_id: str, key: str, user_id: str | None = None) -> dict[str, Any] | None:
+        if self.archive:
+            return self.archive.load_document("detail_reading", f"{chart_id}:{key}", user_id)
+        return self.details.get((chart_id, key))
+
+    def save_map(self, chart_id: str, map_type: str, depth: str, payload: dict[str, Any], user_id: str | None = None) -> None:
+        if self.archive:
+            self.archive.save_document("map", f"{chart_id}:{map_type}:{depth}", chart_id, user_id, payload, utc_now_iso())
+        self.maps[(chart_id, map_type, depth)] = payload
+
+    def get_map(self, chart_id: str, map_type: str, depth: str, user_id: str | None = None) -> dict[str, Any] | None:
+        if self.archive:
+            return self.archive.load_document("map", f"{chart_id}:{map_type}:{depth}", user_id)
+        return self.maps.get((chart_id, map_type, depth))
 
 
 def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
-    active_store = store or HumanDesignWebStore()
+    active_store = store or HumanDesignWebStore.from_environment()
     app = FastAPI(
         title="Human Design Web/App API",
         version=VERSION,
@@ -210,6 +342,7 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
         return {
             "product_version": f"V{VERSION.rsplit('.', 1)[0]}",
             "api_version": VERSION,
+            "archive_enabled": active_store.archive is not None,
             "report_types": list(REPORT_CONFIG),
             "map_types": ["body", "channels", "wealth", "talent", "relationship", "mission", "professional"],
             "required_birth_fields": ["birth_date", "birth_time", "city/region"],
@@ -225,8 +358,45 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
     def product_providers() -> dict[str, Any]:
         return external_provider_status()
 
+    def require_archive() -> EncryptedArchive:
+        if active_store.archive is None:
+            raise HTTPException(status_code=503, detail="归档存储尚未配置。")
+        return active_store.archive
+
+    @app.get("/api/archive/charts")
+    def archived_charts(user_id: str = Depends(require_account_id)) -> dict[str, Any]:
+        return {"charts": require_archive().list_charts(user_id)}
+
+    @app.post("/api/archive/claim")
+    def claim_guest_chart(request: ClaimChartRequest, user_id: str = Depends(require_account_id)) -> dict[str, Any]:
+        claimed = require_archive().claim_chart(request.chart_id, request.claim_token, user_id)
+        if not claimed:
+            raise HTTPException(status_code=404, detail="这张人类图已失效或已归档。")
+        return {"chart_id": request.chart_id, "claimed": True}
+
+    @app.get("/api/archive/charts/{chart_id}/sessions")
+    def archived_sessions(chart_id: str, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        active_store.get_chart(chart_id, user_id)
+        return {"sessions": require_archive().list_documents("session", chart_id, user_id)}
+
+    @app.get("/api/archive/charts/{chart_id}/reports")
+    def archived_reports(chart_id: str, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        active_store.get_chart(chart_id, user_id)
+        return {"reports": [
+            {"report_id": report["report_id"], "report_type": report["report_type"], "created_at_utc": report["created_at_utc"]}
+            for report in require_archive().list_documents("report", chart_id, user_id)
+        ]}
+
+    @app.get("/api/archive/reports/{report_id}")
+    def archived_report(report_id: str, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        report = require_archive().load_document("report", report_id, user_id)
+        if report is None:
+            raise HTTPException(status_code=404, detail="报告不存在。")
+        active_store.get_chart(report["chart_id"], user_id)
+        return _public_payload(report)
+
     @app.post("/api/charts")
-    def create_chart(request: ChartCreateRequest) -> dict[str, Any]:
+    def create_chart(request: ChartCreateRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
         birth_datetime = _compose_birth_datetime(request.birth_date, request.birth_time)
         if not request.timezone_name and not any((request.city, request.region, request.country)):
             raise HTTPException(
@@ -274,35 +444,42 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
             bodygraph_svg=svg,
             created_at_utc=utc_now_iso(),
         )
-        active_store.save_chart(saved)
+        claim_token = active_store.save_chart(saved, user_id)
         payload = saved.to_dict(include_svg=True)
+        if claim_token:
+            payload["claim_token"] = claim_token
         payload["precision_warnings"] = list(chart.input.warnings)
         payload["display_summary"] = _display_summary(chart)
         payload["guidance"] = _chart_guidance(chart)
         return payload
 
     @app.get("/api/charts/{chart_id}")
-    def get_chart(chart_id: str) -> dict[str, Any]:
-        chart = active_store.get_chart(chart_id)
-        payload = chart.to_dict(include_svg=False)
+    def get_chart(chart_id: str, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        chart = active_store.get_chart(chart_id, user_id)
+        payload = chart.to_dict(include_svg=True)
         payload["precision_warnings"] = list(chart.chart.input.warnings)
         payload["display_summary"] = _display_summary(chart.chart)
         payload["guidance"] = _chart_guidance(chart.chart)
         return payload
 
     @app.get("/api/charts/{chart_id}/bodygraph.svg")
-    def get_bodygraph_svg(chart_id: str) -> Response:
-        chart = active_store.get_chart(chart_id)
+    def get_bodygraph_svg(chart_id: str, user_id: str | None = Depends(current_account_id)) -> Response:
+        chart = active_store.get_chart(chart_id, user_id)
         return Response(content=chart.bodygraph_svg, media_type="image/svg+xml")
 
     @app.get("/api/charts/{chart_id}/reading-book")
-    def get_reading_book(chart_id: str) -> dict[str, Any]:
-        saved_chart = active_store.get_chart(chart_id)
-        return _public_payload(_build_reading_book(saved_chart))
+    def get_reading_book(chart_id: str, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        saved_chart = active_store.get_chart(chart_id, user_id)
+        existing = active_store.get_reading_book(chart_id, user_id)
+        if existing is not None:
+            return existing
+        book = _public_payload(_build_reading_book(saved_chart))
+        active_store.save_reading_book(chart_id, book, user_id)
+        return book
 
     @app.post("/api/reports")
-    def create_report(request: ReportRequest) -> dict[str, Any]:
-        saved_chart = active_store.get_chart(request.chart_id)
+    def create_report(request: ReportRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        saved_chart = active_store.get_chart(request.chart_id, user_id)
         config = _report_config(request.report_type)
         focus = config["focus"]
         depth = request.depth or config["depth"]
@@ -337,18 +514,21 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
             export_markdown=export_markdown,
             created_at_utc=utc_now_iso(),
         )
-        active_store.save_report(report)
+        active_store.save_report(report, user_id)
         return _public_payload(report.to_dict())
 
     @app.post("/api/readings/main")
-    def create_main_reading(request: MainReadingRequest) -> dict[str, Any]:
-        saved_chart = active_store.get_chart(request.chart_id)
+    def create_main_reading(request: MainReadingRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        saved_chart = active_store.get_chart(request.chart_id, user_id)
+        existing = active_store.get_reading(request.chart_id, user_id)
+        if existing is not None:
+            return existing
         user_terms = tuple(term for term in (saved_chart.user_name,) if term)
         # LLM 相关错误在 generation 层内部消化（对外只给 fallback 文案，原始错误只进脱敏日志）。
         # The main report must be instant and private. External AI is reserved for
         # the consultation endpoint after the user has explicitly opted in.
         reading = generate_main_reading(saved_chart.chart, mode="fallback", user_terms=user_terms)
-        return {
+        payload = {
             "l1": reading.l1,
             "l2": reading.l2,
             "signature": reading.signature,
@@ -357,10 +537,15 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
             "explore": [dict(entry) for entry in reading.explore],
             "generation_mode": reading.generation_mode,
         }
+        active_store.save_reading(request.chart_id, payload, user_id)
+        return payload
 
     @app.post("/api/readings/detail")
-    def create_detail_reading(request: DetailReadingRequest) -> dict[str, Any]:
-        saved_chart = active_store.get_chart(request.chart_id)
+    def create_detail_reading(request: DetailReadingRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        saved_chart = active_store.get_chart(request.chart_id, user_id)
+        existing = active_store.get_detail(request.chart_id, request.key, user_id)
+        if existing is not None:
+            return existing
         try:
             detail = generate_detail_reading(saved_chart.chart, request.key)
         except KeyError as exc:
@@ -368,15 +553,20 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
                 status_code=422,
                 detail={"code": "detail_key_invalid", "message": f"未知的细读入口：{request.key}"},
             ) from exc
-        return {
+        payload = {
             "title": detail.title,
             "body": detail.body,
             "generation_mode": detail.generation_mode,
         }
+        active_store.save_detail(request.chart_id, request.key, payload, user_id)
+        return payload
 
     @app.post("/api/interpretation-maps")
-    def create_interpretation_map(request: InterpretationMapRequest) -> dict[str, Any]:
-        saved_chart = active_store.get_chart(request.chart_id)
+    def create_interpretation_map(request: InterpretationMapRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        saved_chart = active_store.get_chart(request.chart_id, user_id)
+        existing = active_store.get_map(request.chart_id, request.map_type, request.depth, user_id)
+        if existing is not None:
+            return existing
         try:
             package = build_interpretation_map(
                 saved_chart.chart,
@@ -395,88 +585,95 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
         payload.pop("prompt_pack", None)
         payload["overview"] = build_report_overview(package.map_type, saved_chart.chart)
         payload["generation_mode"] = "instant"
-        return _public_payload(payload)
+        public_payload = _public_payload(payload)
+        active_store.save_map(request.chart_id, request.map_type, request.depth, public_payload, user_id)
+        return public_payload
 
     @app.post("/api/chat")
-    def chat(request: ChatRequest) -> dict[str, Any]:
-        saved_chart = active_store.get_chart(request.chart_id)
+    def chat(request: ChatRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        saved_chart = active_store.get_chart(request.chart_id, user_id)
         focus = request.focus or _infer_focus(request.question)
-        map_package = build_interpretation_map(
-            saved_chart.chart,
-            map_type=request.map_type or _infer_map_type(request.question, focus),
-            depth=request.depth,
-            chart_id=request.chart_id,
-        )
-        package = build_llm_product(
-            saved_chart.chart,
-            focus=focus,
-            question=request.question,
-            citation_mode="none",
-            depth=request.depth,
-        )
-        session = active_store.get_session(request.session_id, request.chart_id, focus)
-        answer_markdown, answer_provider, answer_model, provider_configured = _generate_chat_answer(
-            saved_chart=saved_chart,
-            package=package,
-            map_package=map_package,
-            session=session,
-            question=request.question,
-            map_item_key=request.map_item_key,
-            allow_external_ai=request.external_ai_consent,
-        )
-        user_message = ChatMessage(
-            role="user",
-            content=request.question,
-            created_at_utc=utc_now_iso(),
-        )
-        assistant_message = ChatMessage(
-            role="assistant",
-            content=answer_markdown,
-            citations=tuple(citation.to_dict() for citation in package.answer_citations),
-            created_at_utc=utc_now_iso(),
-        )
-        session = session.append(user_message, assistant_message, focus=focus)
-        active_store.save_session(session)
-        return _public_payload({
-            "session_id": session.session_id,
-            "chart_id": request.chart_id,
-            "focus": focus,
-            "answer_markdown": answer_markdown,
-            "answer_provider": answer_provider,
-            "answer_model": answer_model,
-            "provider_configured": provider_configured,
-            "entry_source": request.entry_source,
-            "synthesis_mode": request.synthesis_mode,
-            "external_ai_consent": request.external_ai_consent,
-            "citations": [citation.to_dict() for citation in package.answer_citations],
-            "map_context": {
-                "map_type": map_package.map_type,
-                "title": map_package.title,
-                "sections": [section.to_dict() for section in map_package.sections],
-                "retrieved_knowledge": [atom.to_dict() for atom in map_package.retrieved_knowledge],
-            },
-            "suggested_followups": list(package.suggested_followups),
-            "session": session.to_dict(),
-        })
+        session = active_store.get_session(request.session_id, request.chart_id, focus, user_id)
+        with active_store.session_lock(session.session_id):
+            if request.session_id == session.session_id:
+                # Read again under the cross-worker lock; another tab may have
+                # completed a turn after the first read.
+                session = active_store.get_session(request.session_id, request.chart_id, focus, user_id)
+            history_before_user = session
+            user_message = ChatMessage(role="user", content=request.question, created_at_utc=utc_now_iso())
+            session = session.append(user_message, focus=focus)
+            active_store.save_session(session, user_id)
+
+            map_package = build_interpretation_map(
+                saved_chart.chart,
+                map_type=request.map_type or _infer_map_type(request.question, focus),
+                depth=request.depth,
+                chart_id=request.chart_id,
+            )
+            package = build_llm_product(
+                saved_chart.chart,
+                focus=focus,
+                question=request.question,
+                citation_mode="none",
+                depth=request.depth,
+            )
+            answer_markdown, answer_provider, answer_model, provider_configured = _generate_chat_answer(
+                saved_chart=saved_chart,
+                package=package,
+                map_package=map_package,
+                session=history_before_user,
+                question=request.question,
+                map_item_key=request.map_item_key,
+                allow_external_ai=request.external_ai_consent,
+            )
+            assistant_message = ChatMessage(
+                role="assistant",
+                content=answer_markdown,
+                citations=tuple(citation.to_dict() for citation in package.answer_citations),
+                created_at_utc=utc_now_iso(),
+            )
+            session = session.append(assistant_message, focus=focus)
+            active_store.save_session(session, user_id)
+            return _public_payload({
+                "session_id": session.session_id,
+                "chart_id": request.chart_id,
+                "focus": focus,
+                "answer_markdown": answer_markdown,
+                "answer_provider": answer_provider,
+                "answer_model": answer_model,
+                "provider_configured": provider_configured,
+                "entry_source": request.entry_source,
+                "synthesis_mode": request.synthesis_mode,
+                "external_ai_consent": request.external_ai_consent,
+                "citations": [citation.to_dict() for citation in package.answer_citations],
+                "map_context": {
+                    "map_type": map_package.map_type,
+                    "title": map_package.title,
+                    "sections": [section.to_dict() for section in map_package.sections],
+                    "retrieved_knowledge": [atom.to_dict() for atom in map_package.retrieved_knowledge],
+                },
+                "suggested_followups": list(package.suggested_followups),
+                "session": session.to_dict(),
+            })
 
     @app.post("/api/images/reading-visual")
-    def create_reading_visual(request: ImageGenerationRequest) -> dict[str, Any]:
-        saved_chart = active_store.get_chart(request.chart_id)
+    def create_reading_visual(request: ImageGenerationRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
+        saved_chart = active_store.get_chart(request.chart_id, user_id)
         prompt = _build_visual_prompt(saved_chart, request.prompt)
         config = external_provider_status()["minimax"]
         if not config["configured"]:
             visual = _fallback_visual(saved_chart, prompt, config, provider_configured=False)
-            active_store.save_visual(visual)
+            active_store.save_visual(visual, user_id)
             return visual.to_dict()
         try:
             result = MiniMaxImageClient().generate(prompt, aspect_ratio=request.aspect_ratio)
         except ProviderConfigurationError:
             visual = _fallback_visual(saved_chart, prompt, config, provider_configured=False)
-            active_store.save_visual(visual)
+            active_store.save_visual(visual, user_id)
             return visual.to_dict()
         except ProviderError:
             visual = _fallback_visual(saved_chart, prompt, config, provider_configured=True)
-            active_store.save_visual(visual)
+            active_store.save_visual(visual, user_id)
             return visual.to_dict()
         visual = GeneratedVisual(
             image_id=f"image_{uuid4().hex}",
@@ -489,7 +686,7 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
             provider_configured=True,
             created_at_utc=utc_now_iso(),
         )
-        active_store.save_visual(visual)
+        active_store.save_visual(visual, user_id)
         return visual.to_dict()
 
     return app

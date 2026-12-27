@@ -86,7 +86,7 @@ python -m pip install -U pip
 python -m pip install -e ".[web,dev]"
 
 cp .env.example .env
-uvicorn human_design.web_api:app --reload --port 8000
+HD_ARCHIVE_MODE=guest-dev uvicorn human_design.web_api:app --reload --port 8000
 ```
 
 另开一个终端启动前端：

@@ -1,12 +1,22 @@
 import { FormEvent, useEffect, useReducer, useState } from "react";
 import {
+  AccountUser,
+  ArchivedChart,
+  ArchivedSession,
   ChartCreateInput,
+  claimGuestChart,
   createChart,
+  fetchAccount,
+  fetchArchivedCharts,
+  fetchArchivedSessions,
+  fetchChart,
   fetchProductConfig,
   fetchMainReading,
+  logoutAccount,
   MainReadingResponse,
   SavedChartResponse
 } from "./api";
+import { AccountPanel, GuestReference } from "./AccountPanel";
 import { cityOptionsForProvince, provinceGroups } from "./chinaLocations";
 import { buildLocalMainReading, ReadingFlow } from "./reading";
 import { PUBLIC_VERSION } from "./version";
@@ -75,12 +85,37 @@ const transitionLines = [
   "正在准备个人报告……"
 ];
 
+const guestStorageKey = "human-design-guest-charts";
+
+function readGuestReferences(): GuestReference[] {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(guestStorageKey) || "[]");
+    if (!Array.isArray(value)) return [];
+    return value.filter((item): item is GuestReference =>
+      typeof item?.chartId === "string" && typeof item?.claimToken === "string"
+    );
+  } catch {
+    return [];
+  }
+}
+
 export default function App() {
   const [state, dispatch] = useReducer(appReducer, initialState);
   const [form, setForm] = useState<ChartCreateInput>(initialForm);
   const [birthRegion, setBirthRegion] = useState("");
   const [birthCity, setBirthCity] = useState("");
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
+  const [archiveEnabled, setArchiveEnabled] = useState(false);
+  const [user, setUser] = useState<AccountUser | null>(null);
+  const [archivedCharts, setArchivedCharts] = useState<ArchivedChart[]>([]);
+  const [guestReferences, setGuestReferences] = useState<GuestReference[]>(readGuestReferences);
+  const [accountBusy, setAccountBusy] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [restoredSessions, setRestoredSessions] = useState<ArchivedSession[]>([]);
+
+  useEffect(() => {
+    void refreshAccount().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -88,6 +123,7 @@ export default function App() {
     async function checkVersion() {
       try {
         const config = await fetchProductConfig();
+        if (!cancelled) setArchiveEnabled(config.archive_enabled);
         if (cancelled || config.product_version === PUBLIC_VERSION) return;
         const refreshKey = `human-design-refreshed:${config.api_version}`;
         if (!window.sessionStorage.getItem(refreshKey)) {
@@ -115,6 +151,78 @@ export default function App() {
     };
   }, []);
 
+  function updateGuestReferences(next: GuestReference[]) {
+    setGuestReferences(next);
+    window.localStorage.setItem(guestStorageKey, JSON.stringify(next));
+  }
+
+  async function refreshAccount() {
+    try {
+      const current = await fetchAccount();
+      setUser(current);
+      setArchivedCharts(current ? await fetchArchivedCharts() : []);
+      setAccountError(null);
+      return current;
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : "账号暂时无法连接。");
+      return null;
+    }
+  }
+
+  async function handleAuthenticated() {
+    const current = await refreshAccount();
+    if (!current) throw new Error("登录尚未完成，请重试。");
+  }
+
+  async function handleLogout() {
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      await logoutAccount();
+      setUser(null);
+      setArchivedCharts([]);
+      setRestoredSessions([]);
+      dispatch({ type: "RESET" });
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : "退出失败，请重试。");
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
+  async function handleClaim(reference: GuestReference) {
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      await claimGuestChart(reference.chartId, reference.claimToken);
+      updateGuestReferences(guestReferences.filter((item) => item.chartId !== reference.chartId));
+      setArchivedCharts(await fetchArchivedCharts());
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : "保存失败，请重试。");
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
+  async function handleRestore(chartId: string) {
+    setAccountBusy(true);
+    setAccountError(null);
+    try {
+      const chart = await fetchChart(chartId);
+      const [reading, sessions] = await Promise.all([
+        fetchMainReading(chartId),
+        fetchArchivedSessions(chartId)
+      ]);
+      setRestoredSessions(sessions);
+      dispatch({ type: "GENERATE_SUCCESS", chart, reading });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (error) {
+      setAccountError(error instanceof Error ? error.message : "内容暂时打不开，请重试。");
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
   async function handleCreateChart(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     dispatch({ type: "GENERATE_START" });
@@ -125,6 +233,14 @@ export default function App() {
         region: birthRegion || form.region,
         timezone_name: form.timezone_name || "Asia/Shanghai"
       });
+      if (chart.claim_token) {
+        updateGuestReferences([
+          { chartId: chart.chart_id, claimToken: chart.claim_token },
+          ...guestReferences.filter((item) => item.chartId !== chart.chart_id)
+        ]);
+      }
+      if (user) void fetchArchivedCharts().then(setArchivedCharts).catch(() => undefined);
+      setRestoredSessions([]);
       try {
         const reading = await fetchMainReading(chart.chart_id);
         dispatch({ type: "GENERATE_SUCCESS", chart, reading });
@@ -152,21 +268,28 @@ export default function App() {
 
   if (state.phase === "reading" && state.chart && state.reading) {
     return (
-      <ReadingFlow
-        chart={state.chart}
-        reading={state.reading}
-        onReset={() => {
-          dispatch({ type: "RESET" });
-          setForm(initialForm);
-          setBirthRegion("");
-          setBirthCity("");
-          window.scrollTo({ top: 0, behavior: "smooth" });
-        }}
-      />
+      <>
+        <AccountPanel user={user} archiveEnabled={archiveEnabled} charts={archivedCharts} guestReferences={guestReferences} busy={accountBusy} error={accountError} onAuthenticated={handleAuthenticated} onLogout={handleLogout} onRestore={handleRestore} onClaim={handleClaim} />
+        <ReadingFlow
+          key={state.chart.chart_id}
+          chart={state.chart}
+          reading={state.reading}
+          initialSessions={restoredSessions}
+          onReset={() => {
+            dispatch({ type: "RESET" });
+            setForm(initialForm);
+            setBirthRegion("");
+            setBirthCity("");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+        />
+      </>
     );
   }
 
   return (
+    <>
+    <AccountPanel user={user} archiveEnabled={archiveEnabled} charts={archivedCharts} guestReferences={guestReferences} busy={accountBusy} error={accountError} onAuthenticated={handleAuthenticated} onLogout={handleLogout} onRestore={handleRestore} onClaim={handleClaim} />
     <div className="intake-stage">
       {availableVersion && (
         <button type="button" className="update-notice" onClick={() => window.location.reload()}>
@@ -284,6 +407,7 @@ export default function App() {
 
       {state.generating && <TransitionOverlay />}
     </div>
+    </>
   );
 }
 

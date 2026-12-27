@@ -24,6 +24,9 @@ docs/research/*talent-reading*.md
 cache.db
 cache.db-wal
 cache.db-shm
+archive.sqlite3
+archive.sqlite3-wal
+archive.sqlite3-shm
 
 # Product strategy and visual review artifacts stay local; public docs must not expose
 # workstation paths, private background notes, or real-user chart screenshots.

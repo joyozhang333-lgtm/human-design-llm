@@ -54,6 +54,7 @@ export type HumanDesignChart = {
 
 export type SavedChartResponse = {
   chart_id: string;
+  claim_token?: string;
   user_name?: string;
   chart: HumanDesignChart;
   display_summary: {
@@ -223,9 +224,7 @@ export type ChatResponse = {
     retrieved_knowledge: Array<{ atom_id: string; topic: string; user_translation: string }>;
   };
   suggested_followups: string[];
-  session: {
-    messages: Array<{ role: "user" | "assistant"; content: string }>;
-  };
+  session: ArchivedSession;
 };
 
 export type ChatEntrySource = "chat_input" | "followup_button";
@@ -286,6 +285,7 @@ export type MainReadingResponse = {
 export type ProductConfig = {
   product_version: string;
   api_version: string;
+  archive_enabled: boolean;
   report_types: string[];
   map_types: string[];
 };
@@ -296,8 +296,57 @@ export type ReadingDetailResponse = {
   generation_mode: string;
 };
 
+export type AccountUser = { id: string; phone?: string };
+export type ArchivedChart = {
+  chart_id: string;
+  user_name?: string | null;
+  created_at_utc: string;
+  type: string;
+};
+export type ArchivedSession = {
+  session_id: string;
+  chart_id: string;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  updated_at_utc: string;
+};
+
 export async function createChart(input: ChartCreateInput): Promise<SavedChartResponse> {
   return postJson("/api/charts", input);
+}
+
+export async function fetchChart(chartId: string): Promise<SavedChartResponse> {
+  return getJson(`/api/charts/${encodeURIComponent(chartId)}`);
+}
+
+export async function fetchAccount(): Promise<AccountUser | null> {
+  const payload = await getJson<{ user: AccountUser | null }>("/api/auth/me");
+  return payload.user;
+}
+
+export async function sendLoginCode(phone: string): Promise<void> {
+  await postJson("/api/auth/send-code", { phone });
+}
+
+export async function verifyLoginCode(phone: string, code: string): Promise<void> {
+  await postJson("/api/auth/verify", { phone, code });
+}
+
+export async function logoutAccount(): Promise<void> {
+  await postJson("/api/auth/logout", {});
+}
+
+export async function fetchArchivedCharts(): Promise<ArchivedChart[]> {
+  const payload = await getJson<{ charts: ArchivedChart[] }>("/api/archive/charts");
+  return payload.charts;
+}
+
+export async function claimGuestChart(chartId: string, token: string): Promise<void> {
+  await postJson("/api/archive/claim", { chart_id: chartId, claim_token: token });
+}
+
+export async function fetchArchivedSessions(chartId: string): Promise<ArchivedSession[]> {
+  const payload = await getJson<{ sessions: ArchivedSession[] }>(`/api/archive/charts/${encodeURIComponent(chartId)}/sessions`);
+  return payload.sessions;
 }
 
 export async function fetchProductConfig(): Promise<ProductConfig> {
@@ -372,7 +421,7 @@ export async function createReadingVisual(
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`);
+  const response = await fetch(`${API_BASE}${path}`, { credentials: "include" });
   const payload = await response.json();
   if (!response.ok) {
     const detail = payload?.detail;
@@ -390,6 +439,7 @@ async function getJson<T>(path: string): Promise<T> {
 async function postJson<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
