@@ -190,3 +190,46 @@ def test_chat_omits_gate_list_unless_requested(chart):
 def test_counterexample_does_not_assume_regret(package, session):
     answer = local_consultation(package, "我不认同。我答应之后从来没后悔过。", None, session)
     assert "答应在先" not in answer and "把不符合的判断放下" in answer
+
+
+@pytest.mark.parametrize("question", [
+    "有一份工作邀请，我喜欢内容，可对方希望每个周末到场，我不愿意。结合我的图，怎样看这个矛盾？",
+    "每周都要花 2-4 小时通勤，我不想答应。",
+    "市中心的工作，我喜欢内容，但我不想加班。",
+    "我在培训中心工作，老有人找我换班。",
+    "我只晚了 2–4 分钟，为什么他会这么生气？",
+])
+def test_personal_question_uses_observations_not_an_inventory(chart, package, question):
+    from human_design.observations import decision_observation, PROFILE_LENSES
+    from human_design.web_api import _conversation_basis
+
+    basis, technical = _conversation_basis(chart, question, package, None)
+    assert not technical
+    assert decision_observation(chart.summary.authority.code) in basis
+    assert PROFILE_LENSES[chart.summary.profile.code] in basis
+    assert not any(ch.code in basis for ch in chart.channels)
+    assert "中心：" not in basis and "通道：" not in basis
+
+
+@pytest.mark.parametrize("question, facts", [
+    ("我的喉咙中心有定义吗", "喉咙中心"), ("47-64 怎么读", "47-64"),
+    ("哪些闸门有激活", "闸门："), ("怎么看人生角色 2/4", "人生角色："),
+])
+def test_chart_questions_still_have_the_requested_facts(chart, package, question, facts):
+    from human_design.web_api import _conversation_basis
+
+    basis, technical = _conversation_basis(chart, question, package, None)
+    assert technical and facts in basis
+
+
+def test_chapter_reference_is_limited_to_real_evidence(chart, package):
+    from human_design.web_api import _conversation_basis
+
+    chapter = package.essay["chapters"][0]
+    basis, technical = _conversation_basis(chart, chapter["question"], package, chapter["item_key"])
+    assert not technical
+    assert basis == "、".join(chapter["basis"])
+    fake, technical = _conversation_basis(chart, "我在意的是什么", package, "gate.untrusted")
+    assert "gate.untrusted" not in fake and "闸门：" not in fake and not technical
+    talent, technical = _conversation_basis(chart, "我擅长什么？", package, None)
+    assert not technical and CHANNEL_LINES[chart.channels[0].code] in talent
