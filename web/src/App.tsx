@@ -27,6 +27,14 @@ import { buildLocalMainReading, ReadingFlow } from "./reading";
 import { PUBLIC_VERSION } from "./version";
 import "./styles.css";
 
+const dayParts = [
+  ["凌晨", "00:00", "06:00"],
+  ["上午", "06:00", "12:00"],
+  ["下午", "12:00", "18:00"],
+  ["晚上", "18:00", "23:59"],
+  ["一整天", "00:00", "23:59"]
+];
+
 const initialForm: ChartCreateInput = {
   user_name: "",
   birth_date: "",
@@ -248,7 +256,7 @@ export default function App() {
     dispatch({ type: "GENERATE_START" });
     try {
       if (approximate) {
-        const result = await compareTimes(form.birth_date, startTime, endTime, timezone);
+        const result = await compareTimes(form.birth_date, startTime, endTime, timezone, form.user_name.trim());
         setComparison(result);
         dispatch({ type: "RESET" });
         window.scrollTo(0, 0);
@@ -257,7 +265,7 @@ export default function App() {
       const chart = await createChart({
         birth_date: form.birth_date,
         birth_time: form.birth_time + utcChoice,
-        user_name: form.user_name?.trim() || undefined,
+        user_name: form.user_name.trim(),
         city: customZone ? undefined : birthCity,
         region: customZone ? undefined : birthRegion,
         timezone_name: timezone
@@ -320,7 +328,7 @@ export default function App() {
 
   const account = <AccountPanel user={user} archiveEnabled={archiveEnabled} charts={archivedCharts} guestReferences={guestReferences} busy={accountBusy || state.generating} error={accountError} onAuthenticated={handleAuthenticated} onLogout={handleLogout} onRestore={handleRestore} onClaim={handleClaim} />;
   const update = availableVersion && <button type="button" className="update-notice" onClick={() => window.location.reload()}>新版本 {availableVersion} 已上线，点击刷新</button>;
-  if (comparison) return <>{account}{update}<TimeWindow result={comparison} onEdit={editBirthData} /></>;
+  if (comparison) return <>{account}{update}<TimeWindow name={form.user_name.trim()} result={comparison} onEdit={editBirthData} /></>;
 
   if (state.phase === "reading" && state.chart && state.reading) {
     return (
@@ -347,25 +355,46 @@ export default function App() {
       {account}{update}
       <main className="intake-stage">
         <div className="intake-layout">
-          <div className="intake-art"><Mandala /></div>
+          <header className="intake-title-row">
+            <h1>人类图</h1>
+            <p lang="en">Human Design</p>
+          </header>
+          <Mandala />
           <section className="intake-card">
-            <div className="intake-title-row">
-              <div>
-                <h1>人类图</h1>
-                <p lang="en">Human Design</p>
-              </div>
-              <Mandala />
-            </div>
-            <p className="intake-sub">输入出生时的当地日期和时间，查看你的身体图、决策方式和个人解读。</p>
+            <p className="intake-sub">按出生地的当地时间排盘，读一读你怎样做决定、与人相处，又在什么事上愿意花力气。</p>
             <form onSubmit={handleCreateChart} className="birth-form" aria-busy={state.generating}>
               <fieldset disabled={state.generating || accountBusy}>
+                <label htmlFor="user-name" className="nickname"><span>昵称 <small>必填，可以用化名</small></span>
+                  <input id="user-name" required autoComplete="off" value={form.user_name} placeholder="怎么称呼你？"
+                    onChange={e => {
+                      const name = e.target.value.trim();
+                      const visible = /[\p{L}\p{N}\p{P}\p{S}]/u.test(name.replace(/[\u115f\u1160\u2800\u3164\uffa0]/gu, ""));
+                      e.target.setCustomValidity(!visible ? "请填写昵称，可以用化名。" :
+                        Array.from(name).length > 40 || /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(name) ? "昵称请写在一行内，最多 40 个字符。" : "");
+                      setForm({ ...form, user_name: e.target.value });
+                    }} />
+                </label>
+                <div className="time-switch" role="group" aria-label="出生时间的精确程度">
+                  {["准确时间", "只记得时段"].map((label, i) => (
+                    <button key={label} type="button" aria-pressed={approximate === Boolean(i)}
+                      onClick={() => { setApproximate(Boolean(i)); dispatch({ type: "RESET" }); }}>{label}</button>
+                  ))}
+                </div>
                 <div className="form-grid">
                   <label htmlFor="birth-date">出生日期
                     <input id="birth-date" type="date" required value={form.birth_date} onChange={e => setForm({ ...form, birth_date: e.target.value })} />
                   </label>
                   {approximate ?
-                    <label className="day-range">出生时间范围
-                      <button type="button" className="day-button" onClick={() => { setStartTime("00:00"); setEndTime("23:59"); }}>比较一整天</button>
+                    <label htmlFor="day-range">出生时段
+                      <select id="day-range" value={dayParts.find(([, start, end]) => start === startTime && end === endTime)?.[0] ?? ""}
+                        onChange={event => {
+                          const part = dayParts.find(([name]) => name === event.target.value);
+                          setStartTime(part?.[1] ?? "");
+                          setEndTime(part?.[2] ?? "");
+                        }}>
+                        <option value="">自定时间</option>
+                        {dayParts.map(([name, start, end]) => <option key={name} value={name}>{name}　{start}–{end}</option>)}
+                      </select>
                     </label> :
                     <label htmlFor="birth-time">出生时间
                       <input id="birth-time" type="time" required value={form.birth_time} onChange={e => setForm({ ...form, birth_time: e.target.value })} />
@@ -375,9 +404,6 @@ export default function App() {
                   <label htmlFor="range-start">最早时间<input id="range-start" type="time" required value={startTime} onChange={e => setStartTime(e.target.value)} /></label>
                   <label htmlFor="range-end">最晚时间<input id="range-end" type="time" required value={endTime} onChange={e => setEndTime(e.target.value)} /></label>
                 </div>}
-                <button className="mode-link" type="button" aria-pressed={approximate} onClick={() => { setApproximate(!approximate); dispatch({ type: "RESET" }); }}>
-                  {approximate ? "改用准确时间" : "记不清时间？比较一个时段"}
-                </button>
                 {customZone ? <label htmlFor="birth-zone">出生地时区
                   <select id="birth-zone" value={timezone} required onChange={e => setForm({ ...form, timezone_name: e.target.value })}>
                     <option value="">请选择时区</option>
@@ -413,9 +439,6 @@ export default function App() {
                     dispatch({ type: "RESET" });
                   }}>{customZone ? "按省市选择" : "海外出生或自选时区"}</button>
                 </div>
-                {!approximate && <label htmlFor="user-name"><span>昵称 <small>选填，仅用来区分不同的图</small></span>
-                  <input id="user-name" maxLength={40} autoComplete="off" value={form.user_name} onChange={e => setForm({ ...form, user_name: e.target.value })} />
-                </label>}
                 {!approximate && offsets.length === 2 && <label htmlFor="utc-offset">出生记录对应的时间
                   <select id="utc-offset" required value={utcChoice} onChange={e => setUtcChoice(e.target.value)}>
                     <option value="">请核对后选择</option>
@@ -424,7 +447,7 @@ export default function App() {
                 </label>}
                 {state.error && !utcChoice && <p className="error-text" role="alert">{state.error}</p>}
                 <button className="primary-button" type="submit">
-                  {state.generating ? (approximate ? "正在比较各个时刻…" : "正在排盘…") : (approximate ? "查看时段对照" : "生成我的人类图")}
+                  {state.generating ? (approximate ? "正在比较各个时刻…" : "正在排盘…") : (approximate ? "查看时段对照" : form.user_name.trim() ? <span>生成{form.user_name.trim()}的人类图</span> : "生成我的人类图")}
                 </button>
               </fieldset>
             </form>

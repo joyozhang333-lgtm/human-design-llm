@@ -42,6 +42,6 @@ def test_consultation_navigation_does_not_reuse_stale_report_context() -> None:
     assert "itemKey === null ? undefined : itemKey ?? chatContext?.itemKey" in reading
 
 
-def test_public_web_version_is_v08() -> None:
+def test_public_web_version_is_v09() -> None:
     version = (ROOT / "web" / "src" / "version.ts").read_text(encoding="utf-8")
-    assert 'PUBLIC_VERSION = "V0.8"' in version
+    assert 'PUBLIC_VERSION = "V0.9"' in version

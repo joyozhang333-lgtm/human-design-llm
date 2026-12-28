@@ -9,14 +9,14 @@ function clock(local: string) {
   return local.slice(11, 16);
 }
 
-export function TimeWindow({ result, onEdit }: { result: TimeComparison; onEdit: () => void }) {
+export function TimeWindow({ result, name, onEdit }: { name: string; result: TimeComparison; onEdit: () => void }) {
   const same = result.facets.filter(facet => facet.stable);
   const different = result.facets.filter(facet => !facet.stable);
   const showOffset = result.start.slice(19) !== result.end.slice(19);
   return (
     <main className="time-window">
       <button className="back-button" type="button" onClick={onEdit}>修改出生时间</button>
-      <h1>时段对照</h1>
+      <h1>{name}的时段对照</h1>
       <p>{result.start.slice(0, 10)}　{clock(result.start)} – {clock(result.end)} · {result.timezone_name}</p>
       <p>每隔 {result.interval_minutes} 分钟排一次，加上起止时刻，共比较了 {result.sample_count} 个时间点。下方标出的时间是第一次观察到变化的采样点，实际变化可能更早。</p>
       <section>

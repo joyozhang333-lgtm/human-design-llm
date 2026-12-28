@@ -36,6 +36,11 @@ def redact_profile(text: str, saved: SavedChart) -> str:
 def report_context(package: InterpretationMapPackage, key: str | None) -> str:
     """Pass a selected, server-owned paragraph, never a whole birth record."""
     selected = next((item for section in package.sections for item in section.items if item.key == key), None)
+    if selected and package.essay:
+        for chapter in package.essay["chapters"]:
+            if chapter.get("item_key") == key:
+                excerpt = "\n".join(chapter["paragraphs"])[:550]
+                return f"{package.essay['title']} · {chapter['title']}\n{excerpt}"
     if selected:
         return f"{package.title} · {selected.title}\n{selected.user_language}"
     return package.title
@@ -61,6 +66,59 @@ def _find_channel(question: str, key: str | None) -> str | None:
         a, b = sorted(map(int, match.groups()))
         return f"{a:02d}-{b:02d}"
     return next((code for code in CHANNEL_LINES if display_channel_label(code) in question), None)
+
+
+def _chapter_reply(package: InterpretationMapPackage, question: str, key: str | None) -> str | None:
+    """Only the unchanged question from the selected chapter takes this route."""
+    if not key or not package.essay:
+        return None
+    essay = package.essay
+    chapter = next((c for c in essay["chapters"] if c.get("item_key") == key and
+                    c.get("question") == question.strip()), None)
+    if not chapter:
+        return None
+    if package.map_type == "talent":
+        if key.startswith("talent.profile"):
+            return _answer("让对方坐在旁边看一次，做到一半时请他叫停，接过你手里的活儿。",
+                           "假如他刚接手就问你为什么跳过那一步，你就有了一句很具体的开场白，告诉他你刚才看见了什么，才知道那一步可以省。",
+                           "最近有人照着你做，在哪儿停下来问过你？")
+        if key == "talent.maturation-plan":
+            return _answer("头一次把成品和中间改过的那一版都留下，标出最有用的一处改动。",
+                           "第二次换个对象，看看同一个判断还能不能帮到他。如果只学上次的做法就碰壁了，你临时换办法的那一下也值得记下来。",
+                           "你手上有两件这样可以摆在一起看的作品吗？")
+        return _answer(f"文章里提到「{essay['title']}」。要看这个说法和你有多大关系，可以找一次别人做到一半、请你来接手的经历。",
+                       "从你接手前的那一分钟讲起。也许别人还在反复试，你看了一眼就先改了一个地方。那个地方为什么先改，往往比整个过程更能看出你擅长什么。",
+                       "上回有人请你帮忙，你接过来做的第一件事是什么？")
+    if key == "channels.combination":
+        return _answer("先想象其中一件已经有人接手，而且他做得很好。留意自己是松了口气，还是有点舍不得。",
+                       "再把两件事对调一次。这样比较，可以把担心事情没人管的那份着急，跟自己确实愿意做的部分分开。",
+                       "有一件事，即使别人能做好，你也想亲自来吗？")
+    if package.map_type == "body" and key not in ("body.recovery-order", "body.open-pressure-chain"):
+        return _answer("先把四个周五换成一次，把收尾和赶车也算进去，再看你对这一晚的感觉。",
+                       decision_observation(package.chart.summary.authority.code),
+                       "如果只答应其中一晚，你最希望保留哪一段，最想请人换掉哪一段？")
+    if key == "mission.cross-theme":
+        return _answer("把那两个词放回一件已经做完的事里，先讲最初是什么吸引你，再讲中途是什么让你改了做法。",
+                       chapter["paragraphs"][-1].split("。", 1)[-1],
+                       "你最近在哪件事上改过主意，是什么让你停了一下？")
+    replies = {
+        "body.open-pressure-chain": ("回忆一下，当时说到哪一句，你才开始着急。", "下次可以先答复你确实愿意的部分，剩下的等对方离开后再想。两次答案里多出来的那份工作，很可能就是你想弄清的地方。", "如果只回一句「我晚点告诉你」，你最担心对方怎么想？"),
+        "body.recovery-order": ("先把两晚各自结束前的半小时摆在一起。", "一晚可能忙得满头汗，做完就能放心走。另一晚只多等了十分钟，心里却一直悬着明天谁来接手。带回家的牵挂也会占去休息的时间。", "你上一次很尽兴的晚上，最后是怎么收尾的？"),
+        "wealth.income-route": ("把交成品之前已经做过的判断，写成对方拿得到的东西。", "比如整理了十个人的意见，最后只交一页稿子。可以单列一次需求梳理，约好谁参加、结束后会收到什么。先确定对方需要这一段，再一起谈费用。", "最近那一单，你在哪一步花了工夫，对方可能完全没看见？"),
+        "wealth.promise-boundary": ("从后来多出来的第一件事谈起，原先的承诺照旧。", "可以直接说「周五那一版我照常给你。今天加的两页要再用一天，咱们看看是先换掉原来的两页，还是另外约时间和费用」。", "你这次最想重新商量的是时间、分工，还是费用？"),
+        "wealth.asset-plan": ("先找一笔你原先以为不用付出的时间。", "如果主要耗在等反馈，单纯涨一点报价，下回照样会被拖住。可以先约好由谁收齐意见、哪天一起给，过了时间怎么顺延。", "上一单里，哪一天原本空着，后来被占满了？"),
+        "relationship.network-fit": ("有时两个人对在乎的理解，差在一个很小的动作上。", "你替他把事情办妥了，他可能一直在等你先问一句他怎么了。这只是一个可能，得听他自己讲。找一个具体时刻，问他那时最盼着你做什么。", "你想到的那一次，你做了什么，对方当时怎么回应？"),
+        "relationship.emotional-boundary": ("可以先问对方现在方不方便听你补一句，得到回应再往下讲。", "比如「刚才我说随便，其实我挺在意。你临时改时间，我在那儿等了很久。下次能不能先发个消息」。一次只讲一件事，也给对方留时间说说当时发生了什么。", "那次没说出来的那句话，你现在想怎么讲？"),
+        "relationship.fit-conditions": ("回到上回最容易起冲突的那个时刻，看看这次彼此各做了什么。", "约好临时变动先打电话，这次即使仍然晚到，只要有人早一点说，另一个人也能重新安排时间，这个办法就已经有了用处。", "你们上次的约定里，有哪一个动作是两个人都能看见的？"),
+        "mission.role-path": ("想两个不同的下午。原班人马去做另一件事，你愿意跟去。原来的事换一群陌生人来做，你也愿意去。试着给这两种愿意各打个分。", "有时候你既喜欢眼前的活儿，也舍不得熟悉的人。分开看一回，换环境时就知道哪一部分得设法留下。", "如果只能先选一次，你更想去哪边？"),
+    }
+    if key in replies:
+        return _answer(*replies[key])
+    if package.map_type == "mission":
+        return _answer("找一件两小时能做完、有人真用得上的小事，尽量挑这个方向里最常见的活。",
+                       "想做编辑，可以先帮人改一篇稿，听他用过之后的意见，再改一回。第二回还想不想坐下来，常比第一次的新鲜感更能说明问题。",
+                       "你在考虑的那个方向，平时最常重复的事是什么？")
+    return None
 
 
 def local_consultation(
@@ -106,6 +164,9 @@ def local_consultation(
             "你刚才想到的那个反例里，当时发生了什么？" if len(question) < 16 else
             "照你刚才说的情况，原来那句话里哪一部分最需要改？",
         )
+    linked_reply = _chapter_reply(package, question, key)
+    if linked_reply:
+        return linked_reply
     # A new explicit question about a gate/center must supersede a previous
     # channel link that the browser still attaches to the conversation.
     gate_match = GATE_RE.search(question)
