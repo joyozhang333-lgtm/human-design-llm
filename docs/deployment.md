@@ -58,8 +58,9 @@ Verify all of the following after every release:
 
 - `GET /api/health`
 - `GET /api/product/providers` without exposing keys
-- one anonymous `POST /api/charts`
-- one main reading and one interpretation map
+- guest requests to `POST /api/charts` and `POST /api/time-window` with a synthetic nickname in `user_name`. Verify that omitting it returns HTTP 422 on both routes.
+- a main reading and a deep topic report with nonempty `essay.chapters`. Open a saved chart without a nickname and check that its original chart remains available.
+- the nine-center selector, a chapter follow-up and a Markdown download without the nickname or birth details
 - one real chat request when a provider is configured
 - sign in through this domain, create a chart, report, and conversation, restart the backend, then reopen them from **我的内容**
 - verify a second account cannot open the first account's chart, SVG, report, or conversation URLs

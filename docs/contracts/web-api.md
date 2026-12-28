@@ -1,10 +1,26 @@
 # Web/App API Contract
 
-更新时间：2026-08-30
+2026-12-28 · V0.9
 
 ## `POST /api/readings/main`
 
-生成 V0.8 主报告，响应包括个人主线、身体感受、通道入口和主题报告入口。主报告直接从盘面生成，无需外部模型。
+提交已创建图的 ID。启用加密存档时，访客在请求头中携带 `X-Chart-Token`，值为创建图时返回的 `claim_token`。令牌不要写进 URL。
+
+```json
+{"chart_id": "chart_xxx"}
+```
+
+主报告由本站根据盘面生成。旧图无需补填昵称。若旧报告缺少文章，服务根据已保存的图补齐响应，保留原始存档。
+
+| 字段 | 含义 |
+| --- | --- |
+| `essay.title`、`essay.lead` | 文章标题和导语 |
+| `essay.chapters[]` | 三章正文。每章含 `title`、段落数组 `paragraphs` 与依据数组 `basis` |
+| `channel_overview` | 通道概览 |
+| `l2` | 纯文本版导语与三章正文，段间以两个换行符分隔 |
+| `explore` | 主题入口 |
+
+网页上的「保存文章」由浏览器下载当前文章，格式为 Markdown。文件包含标题、导语、各章正文和图中依据，省去昵称、出生资料和聊天记录。
 
 ## `POST /api/readings/detail`
 
@@ -18,7 +34,7 @@
 
 ```json
 {
-  "user_name": "可选昵称",
+  "user_name": "小禾",
   "gender": "female",
   "birth_date": "1970-02-04",
   "birth_time": "12:00",
@@ -29,16 +45,17 @@
 
 规则：
 
-- `birth_date` 和 `birth_time` 必填。
-- 中文用户表单只展示 `city/region`，不展示国家和时区；后端仍兼容 `country` 和 `timezone_name`。
-- `timezone_name` 或 `city/region/country` 至少提供一组；中文前端默认内部传入 `Asia/Shanghai`。
-- 仅生日会返回 `422 birth_time_required`，不生成正式图表。
+- `user_name` 必填，可以用化名。去掉首尾空白后应为 1 至 40 个字符，写在一行内，至少包含一个可见字符。昵称随图保存，用于展示，不参与排盘计算。旧图可继续读取，无需补填昵称。
+- 未填、全空白或仅含零宽字符时返回 `422 user_name_required`。过长、内部含换行或控制字符时返回 `422 user_name_invalid`。错误码见 `detail.code`，中文提示见 `detail.message`。
+- `birth_date` 和 `birth_time` 必填。已填昵称和生日但缺出生时间时返回 `422 birth_time_required`，不生成正式图表。
+- 需要提供 IANA 时区 `timezone_name`，或能确定出生地时区的 `city/region/country` 信息。网页支持按省市选择或自选时区。
 
 响应重点字段：
 
 ```json
 {
   "chart_id": "chart_xxx",
+  "user_name": "小禾",
   "chart": {},
   "display_summary": {
     "strategy": "等待回应",
@@ -151,7 +168,7 @@
 
 ## `POST /api/interpretation-maps`
 
-即时生成 V0.8 主题报告。支持 `body`、`channels`、`wealth`、`talent`、`relationship`、`mission` 与兼容用的 `professional`。该接口不等待外部模型；前端先展示完整结构化报告，DeepSeek 只在用户主动追问时通过 `/api/chat` 参与。
+即时生成 V0.9 主题报告。支持 `body`、`channels`、`wealth`、`talent`、`relationship`、`mission` 与兼容用的 `professional`。该接口不等待外部模型；前端先展示完整结构化报告，DeepSeek 只在用户主动追问时通过 `/api/chat` 参与。
 
 请求：
 
@@ -165,6 +182,7 @@
 
 `map_type` 可选：
 
+- `channels`
 - `body`
 - `wealth`
 - `talent`
@@ -176,21 +194,34 @@
 
 ```json
 {
-  "product_version": "0.8.1",
+  "product_version": "0.9.0",
   "map_type": "wealth",
   "title": "财富报告",
   "description": "...",
-  "overview": "基于整张盘生成的报告结论",
+  "overview": "文章导语",
+  "essay": {
+    "title": "文章标题",
+    "lead": "文章导语",
+    "chapters": [
+      {
+        "title": "章节标题",
+        "paragraphs": ["第一段", "第二段"],
+        "basis": ["图中依据"],
+        "item_key": "wealth.income-route",
+        "question": "怎样把前面花过的功夫算进报价？"
+      }
+    ]
+  },
   "generation_mode": "instant",
   "professional_facts": ["类型：纯生产者"],
   "sections": [
     {
-      "key": "wealth-assets",
-      "title": "可变现的能力",
+      "key": "wealth-route",
+      "title": "钱更可能从哪里来",
       "items": [
         {
-          "key": "wealth.02-14-main-track",
-          "title": "02-14 等能力怎样共同形成价值",
+          "key": "wealth.income-route",
+          "title": "钱更可能从哪里来",
           "diagnosis_depth": "deep",
           "chart_basis": ["通道：02-14"],
           "professional_basis": "...",
@@ -216,8 +247,9 @@
 说明：
 
 - 地图条目必须能追溯到真实图表事实：类型、策略、权威、中心、通道、闸门或行星激活。
-- `overview` 必须是给用户看的全盘综合解读，不得包含提示词、模型要求、思考过程或开发者语言。
-- V0.8 延续 `diagnosis_depth`：`deep` 输出完整特质诊断层；`standard` 输出简版盲区和卡住状态；`trace` 只做事实核验和防误读。前端把这些字段编排为连续文章，不直接暴露内部结构名。
+- 通道与五个主题的 `deep` 报告提供 `essay`，`overview` 与 `essay.lead` 一致。其他深度与 `professional` 允许 `essay` 为空，客户端可继续读取 `sections`。
+- 章节的 `item_key` 对应 `sections[].items[].key`。追问时，将它作为 `map_item_key`，连同 `chart_id`、`map_type` 和用户确认的 `question` 一起发送到 `POST /api/chat`。
+- V0.9 延续 `diagnosis_depth`：`deep` 输出完整特质诊断层；`standard` 输出简版盲区和卡住状态；`trace` 只做事实核验和防误读。前端把这些字段编排为连续文章，不直接暴露内部结构名。
 - `deep` 条目必须返回 `embodied_expression`、`blind_spots`、`stuck_patterns`、`stuck_causes`，并且 `stuck_causes` 同时说明盘面机制和现实场景。
 - `retrieved_knowledge` 来自 `references/research-corpus/v0.3/knowledge_atoms.json`。
 - `sources` 来自 `references/research-corpus/v0.3/sources.json`，只暴露来源元信息，不复制版权正文。
@@ -293,6 +325,18 @@
 
 ## POST /api/time-window
 
-请求包含同一公历日 `birth_date`、两项当地时间 `start_time` 与 `end_time`（HH:MM），以及 IANA 时区 `timezone_name`。结束时间须晚于开始时间。遇到不存在或有两种解释的端点会返回 422。
+昵称 `user_name` 必填，校验规则和错误码与 `POST /api/charts` 相同。此接口仅校验昵称，不保存也不返回。
+
+```json
+{
+  "user_name": "示例",
+  "birth_date": "2001-07-14",
+  "start_time": "09:00",
+  "end_time": "10:45",
+  "timezone_name": "Asia/Hong_Kong"
+}
+```
+
+还需提供同一公历日 `birth_date`、两项当地时间 `start_time` 与 `end_time`（HH:MM），以及 IANA 时区 `timezone_name`。结束时间须晚于开始时间。遇到不存在或有两种解释的端点会返回 422。
 
 服务按时段长度选择 1、5、10、15 或 30 分钟步长，包含起止点。返回 `sample_count`、`interval_minutes`、含偏移的 `start`、`end`、六项 `facets`、共同通道 `stable_channels` 和变化通道 `variable_channels`。每项的 `changes` 包括第一个采样值及后续与前次不同的采样点。`stable` 仅说明采样点一致，不能排除采样间隙中的变化。此接口不创建图或存档。

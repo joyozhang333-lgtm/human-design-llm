@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from .channel_essay import build_channel_essay
+from .topic_essay import build_topic_essay
 from .labels import (
     CENTER_LABELS,
     display_authority,
@@ -147,7 +149,7 @@ def build_interpretation_map(
     )
     title, description = _map_identity(map_key, chart)
 
-    return InterpretationMapPackage(
+    package = InterpretationMapPackage(
         generated_at_utc=datetime.now(UTC).isoformat(),
         product_version=VERSION,
         map_type=map_key,
@@ -162,6 +164,11 @@ def build_interpretation_map(
         suggested_questions=followups_by_depth(_suggested_questions(map_key, chart), depth_key),
         chart=chart,
     )
+    if depth_key == "deep" and map_key != "professional":
+        essay = build_channel_essay(package) if map_key == "channels" else build_topic_essay(package)
+        if essay:
+            return replace(package, essay=essay)
+    return package
 
 
 def map_type_from_focus(focus: str | None) -> str:

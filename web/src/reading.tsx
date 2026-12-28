@@ -4,7 +4,7 @@ import {
   ArchivedSession,
   ChatEntrySource,
   createInterpretationMap,
-  InterpretationMapItem,
+  ReadingEssay,
   InterpretationMapResponse,
   MainReadingResponse,
   SavedChartResponse
@@ -302,8 +302,12 @@ export function ReadingFlow({ chart, reading, initialSessions = [], onReset, onE
             <main className="reading-flow page-enter">
               <BodyGraph chart={chart} onEdit={onEdit} />
               <CoreFacts chart={chart} />
-              <WholeChartSummary paragraphs={mainParagraphs} />
-              <ChannelsSection chart={chart} onOpenReport={() => void openReport("channels")} />
+              {reading.essay ? (
+                <section className="summary-section" aria-labelledby="summary-title">
+                  <EssayReader essay={reading.essay} label="个人解读" />
+                </section>
+              ) : <WholeChartSummary paragraphs={mainParagraphs} />}
+              <ChannelsSection chart={chart} overview={reading.channel_overview} onOpenReport={() => void openReport("channels")} />
               <ReportDirectory entries={reportEntries} onOpen={(key) => void openReport(key)} />
               <ConversationInvitation onOpen={() => openConsultation()} />
             </main>
@@ -390,7 +394,7 @@ function CoreFacts({ chart }: { chart: SavedChartResponse }) {
   const facts = [
     { label: "类型", value: summary.type, explanation: typeExplanation(chart.chart.summary.type.code) },
     { label: "行动方式", value: summary.strategy, explanation: strategyExplanation(chart.chart.summary.strategy.code) },
-    { label: "内在权威", value: summary.authority_professional, explanation: authorityExplanation(chart.chart.summary.authority.code) },
+    { label: "内在权威", value: summary.authority, explanation: authorityExplanation(chart.chart.summary.authority.code) },
     { label: "人生角色", value: summary.profile, explanation: profileExplanation(chart.chart.summary.profile.code) },
     { label: "定义", value: summary.definition, explanation: definitionExplanation(chart.chart.summary.definition.code) },
     {
@@ -403,14 +407,14 @@ function CoreFacts({ chart }: { chart: SavedChartResponse }) {
   return (
     <section className="facts-section" aria-labelledby="facts-title">
       <header className="section-heading"><h2 id="facts-title">你的基本信息</h2></header>
-      <dl className="facts-list">
+      <div className="facts-list">
         {facts.map((fact) => (
-          <div key={fact.label} className="fact-row">
-            <dt>{fact.label}</dt>
-            <dd><strong>{guardText(fact.value)}</strong><p>{fact.explanation}</p></dd>
-          </div>
+          <details key={fact.label} className="fact-row">
+            <summary><span>{fact.label}</span><strong>{fact.value}</strong></summary>
+            <p>{fact.label === "内在权威" && <small>{summary.authority_professional}　</small>}{fact.explanation}</p>
+          </details>
         ))}
-      </dl>
+      </div>
     </section>
   );
 }
@@ -429,18 +433,18 @@ function WholeChartSummary({ paragraphs }: { paragraphs: string[] }) {
   );
 }
 
-function ChannelsSection({ chart, onOpenReport }: { chart: SavedChartResponse; onOpenReport: () => void }) {
+function ChannelsSection({ chart, overview, onOpenReport }: { chart: SavedChartResponse; overview?: string; onOpenReport: () => void }) {
   const channels = chart.guidance.channel_notes;
   return (
     <section className="channels-section" aria-labelledby="channels-title">
       <header className="section-heading split-heading">
-        <div><h2 id="channels-title">你的通道</h2><p>图上两端都着色的连线是一条完整通道。点开看看它在日常生活中可能怎样表现。</p></div>
+        <div><h2 id="channels-title">你的通道</h2><p>{overview || "图上两端都着色的连线是一条完整通道。"}</p></div>
         {channels.length > 0 && <b>{channels.length} 条</b>}
       </header>
       {channels.length > 0 ? (
         <div className="channel-list">
-          {channels.map((channel, index) => (
-            <details key={channel.code} className="channel-row" open={index === 0}>
+          {channels.map((channel) => (
+            <details key={channel.code} className="channel-row">
               <summary><span>{channel.code}</span><strong>{guardText(channel.label)}</strong><small>{channel.centers.join(" → ")}</small></summary>
               <div>
                 <p>{guardText(channel.expression)}</p>
@@ -449,11 +453,9 @@ function ChannelsSection({ chart, onOpenReport }: { chart: SavedChartResponse; o
               </div>
             </details>
           ))}
-          <button type="button" className="inline-report-link" onClick={onOpenReport}>读完整通道报告 <span aria-hidden="true">→</span></button>
         </div>
-      ) : (
-        <p className="empty-channel-copy">你的图里没有固定接通的完整通道。能力会更明显地受到人与环境影响，选对场域比强迫自己一直保持同一种输出更重要。</p>
-      )}
+      ) : null}
+      <button type="button" className="inline-report-link" onClick={onOpenReport}>{channels.length ? "读完整通道报告" : "了解没有完整通道的图"} <span aria-hidden="true">→</span></button>
     </section>
   );
 }
@@ -482,75 +484,75 @@ function ConversationInvitation({ onOpen }: { onOpen: () => void }) {
   );
 }
 
-function ReportReader({ report, onFollowup }: { report: InterpretationMapResponse; onFollowup: (question: string, itemKey: string | undefined, title: string) => void }) {
-  const sections = report.sections.filter((section) => section.items.length > 0);
-  function jumpToSection(key: string) {
-    document.getElementById(`report-${key}`)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
+type Followup = (question: string, itemKey: string | undefined, title: string) => void;
+
+function ReportReader({ report, onFollowup }: { report: InterpretationMapResponse; onFollowup: Followup }) {
+  // Older servers still expose the short, structured paragraphs.
+  const essay = report.essay ?? {
+    title: guardText(report.title),
+    lead: guardText(report.overview || report.description),
+    chapters: report.sections.flatMap(section => section.items.map(item => ({
+      title: guardText(item.title), paragraphs: splitParagraphs(item.user_language),
+      basis: cleanLines(item.chart_basis), item_key: item.key, question: item.followup_questions[0]
+    })))
+  };
+  const label = report.map_type === "channels" ? "通道" : defaultReports().find(entry => entry.key === report.map_type)?.title;
+  return <EssayReader essay={essay} label={label || "主题报告"} onFollowup={onFollowup} />;
+}
+
+function saveEssay(essay: ReadingEssay, label: string) {
+  // Keep names, birth records and chat history out of the portable reading.
+  const text = ["# " + essay.title, essay.lead, ...essay.chapters.flatMap(c =>
+    ["## " + c.title, ...c.paragraphs, "> 图中依据　" + c.basis.join(" · ")]
+  ), "人类图 · " + label + "　供自我观察，文中的例子是假设情境。"].join("\n\n");
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+  link.href = url;
+  link.download = "人类图-" + label + ".md";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function EssayReader({ essay, label, onFollowup }: { essay: ReadingEssay; label: string; onFollowup?: Followup }) {
+  const main = !onFollowup;
+  const Title = main ? "h2" : "h1";
+  const Subhead = main ? "h3" : "h2";
   return (
     <article className="report-reader">
-      <header className="report-cover"><h1>{guardText(report.title)}</h1><p>{guardText(report.description)}</p></header>
-      {guardText(report.overview) && (
-        <section className="report-lead">{splitParagraphs(report.overview).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}</section>
-      )}
-      {sections.length > 1 && (
-        <nav className="report-toc" aria-label="报告目录">
-          {sections.map((section) => <button key={section.key} type="button" onClick={() => jumpToSection(section.key)}>{guardText(section.title)}</button>)}
-        </nav>
-      )}
-      <div className="report-body">
-        {sections.map((section) => (
-          <section key={section.key} id={`report-${section.key}`} className="report-section">
-            <header><h2>{guardText(section.title)}</h2>{guardText(section.intro) && <p>{guardText(section.intro)}</p>}</header>
-            {section.items.map((item) => (
-              <ReportArticle key={item.key} item={item} onFollowup={(next) => onFollowup(next, item.key, guardText(item.title))} />
-            ))}
-          </section>
-        ))}
-      </div>
-      {report.suggested_questions.length > 0 && (
-        <section className="report-questions">
-          <h2>还想继续看哪一点？</h2>
-          <div>{report.suggested_questions.slice(0, 3).map((item) => (
-            <button key={item} type="button" onClick={() => onFollowup(item, undefined, guardText(report.title))}>{guardText(item)}<span aria-hidden="true">→</span></button>
-          ))}</div>
-        </section>
-      )}
-    </article>
-  );
-}
-
-function ReportArticle({ item, onFollowup }: { item: InterpretationMapItem; onFollowup: (question: string) => void }) {
-  const lead = guardText(item.user_language);
-  if (!lead) return null;
-  const lived = cleanLines([...item.embodied_expression, ...item.life_scenes]);
-  const friction = cleanLines([...item.blind_spots, ...item.stuck_patterns]);
-  const causes = cleanLines(item.stuck_causes);
-  const practices = cleanLines(item.practices);
-  const followup = item.followup_questions[0];
-  return (
-    <article className="report-article">
-      <header><h3>{guardText(item.title)}</h3>{guardText(item.subtitle) && <p>{guardText(item.subtitle)}</p>}</header>
-      <div className="report-prose">{splitParagraphs(lead).map((paragraph) => <p key={paragraph}>{paragraph}</p>)}</div>
-      {item.diagnosis_depth !== "trace" && (
-        <div className="insight-groups">
-          <InsightGroup title="顺的时候" lines={lived} />
-          <InsightGroup title="容易卡住的地方" lines={friction} />
-          <InsightGroup title="为什么会这样" lines={causes} />
-          <InsightGroup title="可以怎么做" lines={practices} />
+      <header className="essay-cover" id={main ? "summary-title" : "report-title"}>
+        <div className="essay-meta">
+          <span>{label}　/　约 {Math.max(1, Math.round(essay.chapters.reduce((n, c) => n + c.paragraphs.join("").length, essay.lead.length) / 350))} 分钟</span>
+          <button type="button" onClick={() => saveEssay(essay, label)}>保存文章</button>
         </div>
-      )}
-      {item.chart_basis.length > 0 && (
-        <details className="evidence-disclosure"><summary>这段话依据什么</summary><ul>{item.chart_basis.map((line) => <li key={line}>{guardText(line)}</li>)}</ul></details>
-      )}
-      {followup && <button type="button" className="article-followup" onClick={() => onFollowup(followup)}>就这一点继续聊 <span aria-hidden="true">→</span></button>}
+        <Title>{essay.title}</Title>
+        <p>{essay.lead}</p>
+      </header>
+      {!main && essay.chapters.length > 1 &&
+        <nav className="report-toc" aria-label="报告目录">
+          {essay.chapters.map((c, index) => <button key={index} type="button"
+            onClick={() => document.getElementById("chapter-" + index)?.scrollIntoView({ block: "start" })}>
+            <span>{String(index + 1).padStart(2, "0")}</span>{c.title}
+          </button>)}
+        </nav>}
+      {essay.chapters.map((c, index) => (
+        <section key={index} className="report-article" id={(main ? "main-" : "chapter-") + index}>
+          <Subhead>{c.title}</Subhead>
+          {c.paragraphs.map((paragraph, i) => <p key={i}>{paragraph}</p>)}
+          <footer className="essay-actions">
+            {!!c.basis.length &&
+              <details className="evidence-disclosure">
+                <summary>查看图中依据</summary>
+                <ul>{c.basis.map((line, i) => <li key={i}>{line}</li>)}</ul>
+              </details>}
+            {onFollowup && c.question && <button type="button" className="article-followup"
+              onClick={() => onFollowup(c.question!, c.item_key, c.title)}>聊聊这一段 <span aria-hidden="true">→</span></button>}
+          </footer>
+        </section>
+      ))}
     </article>
   );
-}
-
-function InsightGroup({ title, lines }: { title: string; lines: string[] }) {
-  if (lines.length === 0) return null;
-  return <section className="insight-group"><h4>{title}</h4>{lines.map((line, index) => <p key={`${index}-${line.slice(0, 12)}`}>{line}</p>)}</section>;
 }
 
 type ConsultationProps = {
@@ -697,48 +699,29 @@ function normalizeReports(entries: MainReadingResponse["explore"]): MainReadingR
 }
 
 function typeExplanation(code: string): string {
-  return {
-    manifestor: "你的作用是发起和打开局面。行动前先告知会受影响的人，阻力通常会少很多。",
-    generator: "你的生命力在回应到正确的人和事之后持续展开，不需要靠头脑制造所有机会。",
-    "pure-generator": "回想最近一件你做了很久还愿意继续的事。它是从哪个具体请求或机会开始的？",
-    "manifesting-generator": "你先回应，再快速试做和修正。速度是优势，但不要跳过身体确认。",
-    "pure-manifesting-generator": "你先回应，再快速试做和修正。速度是优势，但不要跳过身体确认。",
-    projector: "你擅长看懂人和系统怎样运作。被真正看见和邀请时，洞见更容易被接住。",
-    "energy-projector": "你擅长看懂人和系统怎样运作。被真正看见和邀请时，洞见更容易被接住。",
-    "classic-projector": "你擅长看懂人和系统怎样运作。被真正看见和邀请时，洞见更容易被接住。",
-    "mental-projector": "你通过合适环境和高质量对话听清方向，不适合独自在头脑里逼出答案。",
-    reflector: "你对环境与群体状态非常敏感。重大决定需要足够时间观察，不被某一天的状态定案。"
-  }[code] ?? "类型描述你怎样进入事情、和外界交换能量。";
+  if (code.includes("projector")) return "投射者常用来讨论一个问题。你发现了一件能改进的事时，谁愿意听你说，又希望你参与到哪一步？";
+  if (code.includes("manifesting")) return "有了兴趣，很快就想动手。回想上一次边做边改，做到哪一步你才知道自己想不想继续？";
+  if (code === "manifestor") return "回想一件由你发起的事。最初的主意从哪里来，你又是什么时候把它告诉身边人的？";
+  if (code === "reflector") return "这张图上没有完整通道。做同一件事，换个环境或换一群人，你的感受会有什么不同？";
+  return "回想最近一件你做了很久还愿意继续的事。它是从哪个具体请求或机会开始的？";
 }
 
 function strategyExplanation(code: string): string {
-  return {
-    respond: "不是被动等待，而是让现实先出现具体的人、事或选项，再观察身体是否想靠近。",
-    "to-respond": "不是被动等待，而是让现实先出现具体的人、事或选项，再观察身体是否想靠近。",
-    invitation: "重要关系、合作和位置，先等真正的看见与邀请；不是任何邀请都要接受。",
-    "wait-invite": "重要关系、合作和位置，先等真正的看见与邀请；不是任何邀请都要接受。",
-    "wait-for-the-invitation": "重要关系、合作和位置，先等真正的看见与邀请；不是任何邀请都要接受。",
-    inform: "决定发起后，先让会受影响的人知道你要做什么。告知不是请求批准。",
-    "respond-inform": "先确认身体有回应，再告知相关的人，然后行动。",
-    "lunar-cycle": "给重大决定一个完整月亮周期，让不同日子里的你都参与判断。",
-    "wait-lunar-cycle": "给重大决定一个完整观察周期，让不同日子里的你都参与判断。"
-  }[code] ?? "行动方式说明你怎样进入一件事，能少一点阻力。";
+  if (/invite|invitation/.test(code)) return "涉及长期合作时，可以先问清楚，对方欣赏的是你哪方面的判断，想请你来做什么。";
+  if (code === "inform") return "有了主意，先让会受影响的人知道时间和安排，听听他们有什么实际困难。";
+  if (code.includes("lunar")) return "如果事情等得起，给大决定留出约一个月，看看在不同的日子里哪些想法一直没变。";
+  if (code === "respond-inform") return "有具体的事情想做时，先试一小步，再把接下来的打算告诉会受影响的人。";
+  return "把一个笼统的机会换成具体选项。听到要做什么、跟谁一起、花多少时间，你的意愿有什么变化？";
 }
 
 function authorityExplanation(code: string): string {
-  return {
-    sacral: "用身体当下的有劲、没劲、想靠近或想退开来确认选择，不靠反复分析说服自己。",
-    "solar-plexus": "重要决定不在情绪高点或低点拍板，等情绪走过一轮再看什么仍然清晰。",
-    emotional: "重要决定不在情绪高点或低点拍板，等情绪走过一轮再看什么仍然清晰。",
-    splenic: "留意第一秒安静而短促的直觉信号，它通常不会反复提醒。",
-    ego: "先确认自己真想不想要、愿不愿意投入承诺，而不是证明自己值得。",
-    "ego-manifested": "先确认自己真想不想要、愿不愿意投入承诺，而不是证明自己值得。",
-    "ego-projected": "在被正确看见的关系里说出愿望，听见自己究竟想承诺什么。",
-    "self-projected": "把问题说出来，听自己的声音在哪个方向上更像真正的自己。",
-    mental: "到适合的环境里和可信任的人谈几轮，借环境和声音的回响听清自己。",
-    "outer-authority": "到适合的环境里和可信任的人谈几轮，借环境和声音的回响听清自己。",
-    lunar: "重大选择要经过足够长的周期观察，不必满足别人要求你立即回答的节奏。"
-  }[code] ?? "Authority 说明你进入机会之后，怎样确认它是否真正适合自己。";
+  if (code.startsWith("ego")) return "把承诺具体说一遍。说到要付出多少时间和精力，你还愿意答应吗？";
+  if (code === "sacral") return "听到一件具体的事，留意自己是想马上试试，还是一想到就提不起劲。";
+  if (code === "solar-plexus" || code === "emotional") return "重要的事先留些时间，等心情有过起落，再看自己还愿意答应哪一部分。";
+  if (code === "splenic") return "先记住当下那一瞬间的迟疑或安心。你留意到了什么细节，有没有办法再核实一下？";
+  if (code === "self-projected") return "找个人听你说说两种选择各自会带来怎样的生活。讲到哪一种时，你很自然地还想往下说？";
+  if (code === "lunar") return "遇到大事，给自己几周时间，记下和不同的人谈过以后，自己还想做什么。";
+  return "找一个能让你安心说话的地方，跟信得过的人谈谈，听听自己反复提起的那件事。";
 }
 
 function profileExplanation(code: string): string {
@@ -749,13 +732,8 @@ function profileExplanation(code: string): string {
 }
 
 function definitionExplanation(code: string): string {
-  return {
-    single: "一分人的内部线路连成一体，通常能独立消化和推进，也要给不同节奏的人接上的时间。",
-    "simple-split": "二分人的稳定能量分成两块，某些人和环境会带来被接通的感觉，但接通感不等于必须依赖。",
-    split: "二分人的稳定能量分成两块，某些人和环境会带来被接通的感觉，但接通感不等于必须依赖。",
-    "wide-split": "二分人的两块稳定能量距离较远，关系与环境会明显影响连通感；不要把补全感误认成命定。",
-    "triple-split": "三分人需要不同的人和流动场域帮助内部信息流转，长期困在单一环境里容易卡住。",
-    "quadruple-split": "四分人的内部结构需要丰富场域慢慢接通，给自己更多时间与空间，不必催促整合。",
-    no: "无定义不代表没有自己，而是对环境极其敏感；选择什么地方和人，会深刻影响你的状态。"
-  }[code] ?? "定义说明你在独处和关系中处理信息、形成完整感的方式。";
+  if (code === "no") return "图上没有被完整通道连起来的中心。这里描述的是连线，与你有没有主见无关。";
+  if (code === "single") return "顺着完整通道走，所有着色的中心都能彼此连通。";
+  const count = code === "quadruple-split" ? "四" : code === "triple-split" ? "三" : "两";
+  return `顺着完整通道走，图中着色的中心可以分成${count}组。每组内部相连，组与组之间没有完整的连线。`;
 }

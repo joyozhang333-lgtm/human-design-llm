@@ -62,11 +62,76 @@ def test_chat_answer_keeps_natural_consultation_language(natural_line: str) -> N
     assert _normalize_chat_answer(natural_line).strip() == natural_line
 
 
+@pytest.mark.parametrize(("endpoint", "times"), [
+    ("/api/charts", {"birth_time": "09:00"}),
+    ("/api/time-window", {"start_time": "09:00", "end_time": "09:05"}),
+])
+@pytest.mark.parametrize(("fields", "code"), [
+    ({}, "user_name_required"),
+    ({"user_name": None}, "user_name_required"),
+    ({"user_name": ""}, "user_name_required"),
+    ({"user_name": " \t\u3000 "}, "user_name_required"),
+    ({"user_name": "\u200b\u200d \ufeff\u2060\ufe0f"}, "user_name_required"),
+    ({"user_name": "\u2800\u3164"}, "user_name_required"),
+    ({"user_name": "小" * 41}, "user_name_invalid"),
+    ({"user_name": "小\n禾"}, "user_name_invalid"),
+])
+def test_birth_requests_require_a_visible_nickname(endpoint, times, fields, code):
+    store = HumanDesignWebStore()
+    client = TestClient(create_app(store))
+    birth = {"birth_date": "2001-07-14", "timezone_name": "Asia/Shanghai"}
+    response = client.post(endpoint, json=birth | times | fields)
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == code and "昵称" in detail["message"]
+    assert detail["required_fields"] == ["user_name"]
+    assert birth["birth_date"] not in response.text
+    assert not store.charts
+
+
+def test_birth_request_schema_and_config_require_nickname():
+    client = _client()
+    config = client.get("/api/product/config").json()
+    schemas = client.app.openapi()["components"]["schemas"]
+    for fields, model in [
+        ("required_birth_fields", "ChartCreateRequest"),
+        ("required_time_window_fields", "TimeWindowRequest"),
+    ]:
+        assert "user_name" in config[fields] and "user_name" in schemas[model]["required"]
+        name = schemas[model]["properties"]["user_name"]
+        assert name["minLength"] == 1 and name["maxLength"] == 40
+
+
+def test_create_chart_trims_nickname_before_length_check_and_storage():
+    client = _client()
+    name = "小禾" * 20
+    response = client.post("/api/charts", json={
+        "user_name": f" \u3000{name}\t", "birth_date": "2001-07-14",
+        "birth_time": "09:00", "timezone_name": "Asia/Shanghai",
+    })
+    assert response.status_code == 200
+    chart = response.json()
+    assert chart["user_name"] == name
+    assert client.get(f"/api/charts/{chart['chart_id']}").json()["user_name"] == name
+
+
+def test_valid_nickname_cannot_replace_birth_details():
+    client = _client()
+    response = client.post("/api/charts", json={"user_name": "小禾", "birth_time": "09:00"})
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "birth_date"]
+    response = client.post("/api/charts", json={
+        "user_name": "小禾", "birth_date": "2001-07-14", "birth_time": "09:00",
+    })
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "timezone_or_location_required"
+
+
 def test_create_chart_requires_birth_time_for_formal_bodygraph() -> None:
     client = _client()
     response = client.post(
         "/api/charts",
-        json={"birth_date": "1992-08-17", "timezone_name": "Asia/Shanghai"},
+        json={"user_name": "小禾", "birth_date": "1992-08-17", "timezone_name": "Asia/Shanghai"},
     )
 
     assert response.status_code == 422
@@ -104,6 +169,7 @@ def test_reflector_strategy_is_displayed_in_chinese() -> None:
     response = client.post(
         "/api/charts",
         json={
+            "user_name": "小禾",
             "gender": "female",
             "birth_date": "1980-11-18",
             "birth_time": "00:00",
@@ -219,7 +285,7 @@ def test_interpretation_map_endpoint_returns_instant_structured_report() -> None
 
     assert response.status_code == 200, response.text
     payload = response.json()
-    assert payload["product_version"] == "0.8.1"
+    assert payload["product_version"] == "0.9.0"
     assert payload["map_type"] == "wealth"
     assert payload["title"] == "财富报告"
     assert payload["overview"]
@@ -267,11 +333,14 @@ def test_readings_main_returns_contract_fields() -> None:
     assert response.status_code == 200, response.text
     payload = response.json()
     # 前后端契约字段，不得擅改
-    assert set(payload) == {"l1", "l2", "signature", "not_self", "detail_sections", "explore", "generation_mode"}
+    assert set(payload) == {"l1", "l2", "essay", "channel_overview", "signature", "not_self", "detail_sections", "explore", "generation_mode"}
     assert payload["generation_mode"] == "fallback"  # 无 key 环境
     assert 40 <= len(payload["l1"]) <= 78
     paragraphs = [p for p in payload["l2"].split("\n\n") if p.strip()]
     assert len(paragraphs) == 4
+    assert payload["channel_overview"]
+    assert paragraphs[0] == payload["essay"]["lead"]
+    assert paragraphs[1:] == ["".join(c["paragraphs"]) for c in payload["essay"]["chapters"]]
     assert payload["signature"].startswith("活对了的体感")
     assert payload["not_self"].startswith("活拧了的体感")
     for section in payload["detail_sections"]:
@@ -520,6 +589,7 @@ def test_chat_normalizes_chinese_authority_to_exact_professional_name(
     chart_response = client.post(
         "/api/charts",
         json={
+            "user_name": "小禾",
             "gender": "female",
             "birth_date": "1988-10-09",
             "birth_time": "20:30",
@@ -564,6 +634,7 @@ def test_chat_collapses_duplicate_professional_authority_name(
     chart_response = client.post(
         "/api/charts",
         json={
+            "user_name": "小禾",
             "gender": "female",
             "birth_date": "1988-10-09",
             "birth_time": "20:30",
@@ -699,3 +770,28 @@ def test_reading_visual_falls_back_when_minimax_request_fails(monkeypatch: pytes
     assert payload["provider_configured"] is True
     assert payload["image_url"] is None
     assert payload["fallback_bodygraph_svg_url"].endswith("/bodygraph.svg")
+
+
+def test_article_followup_uses_selected_chapter_and_respects_new_questions() -> None:
+    client = _client()
+    req = {"chart_id": _create_chart(client)["chart_id"], "map_type": "talent"}
+    essay = client.post("/api/interpretation-maps", json=req).json()["essay"]
+    chapter = essay["chapters"][0]
+    linked = {**req, "map_item_key": chapter["item_key"], "question": chapter["question"]}
+    reply = client.post("/api/chat", json=linked).json()
+    assert reply["answer_provider"] == "local-fallback"
+    assert essay["title"] in reply["answer_markdown"]
+    assert "测试用户" not in str(essay)
+    changed = client.post("/api/chat", json={**linked, "question": "这个解读跟我正好相反。"}).json()
+    assert "不符合" in changed["answer_markdown"]
+    assert essay["title"] not in changed["answer_markdown"]
+
+
+def test_visual_prompt_masks_name_place_and_birth_data() -> None:
+    client = _client()
+    chart = _create_chart(client)
+    text = "测试用户，杭州，1970-02-04 12:00 的画面"
+    answer = client.post("/api/images/reading-visual", json={"chart_id": chart["chart_id"], "prompt": text})
+    prompt = answer.json()["prompt"]
+    for value in ("测试用户", "1970-02-04", "杭州", "12:00"):
+        assert value not in prompt

@@ -4,15 +4,17 @@ import os
 import re
 import secrets
 import threading
+import unicodedata
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from datetime import date, time
-from typing import Any
+from typing import Any, Self
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ModelWrapValidatorHandler, ValidationError, model_validator
 
 from .account_auth import current_account_id, require_account_id
 from .archive import EncryptedArchive, decode_dataclass, guest_chart_access
@@ -21,6 +23,8 @@ from .bodygraph import render_bodygraph_svg
 from .deep_synthesis import build_deep_synthesis_profile
 from .engine import calculate_chart
 from .generation import generate_detail_reading, generate_main_reading
+from .channel_essay import channel_lead
+from .personal_essay import build_personal_essay
 from .generation.consultation import local_consultation, redact_profile, report_context
 from .generation.facts import extract_chart_facts
 from .generation.validator import validate_and_repair
@@ -98,8 +102,39 @@ REPORT_CONFIG = {
 }
 
 
-class ChartCreateRequest(BaseModel):
-    user_name: str | None = Field(default=None, max_length=80)
+class _NamedBirthRequest(BaseModel):
+    user_name: str = Field(min_length=1, max_length=40, description="昵称，去除首尾空白后为 1 至 40 个字符")
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def validate_birth_request(cls, data: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        if not isinstance(data, dict):
+            return handler(data)
+        raw = data.get("user_name")
+        name = raw.strip() if isinstance(raw, str) else ""
+        # Hangul fillers and the blank Braille pattern are classified as letters or symbols.
+        fillers = "\u115f\u1160\u2800\u3164\uffa0"
+        if not any(ch not in fillers and unicodedata.category(ch)[0] in "LNPS" for ch in name):
+            raise HTTPException(status_code=422, detail={
+                "code": "user_name_required", "message": "请填写昵称，可以用化名。",
+                "required_fields": ["user_name"],
+            })
+        if len(name) > 40 or any(unicodedata.category(ch) in {"Cc", "Cs", "Zl", "Zp"} for ch in name):
+            raise HTTPException(status_code=422, detail={
+                "code": "user_name_invalid", "message": "昵称请写在一行内，最多 40 个字符。",
+                "required_fields": ["user_name"],
+            })
+        try:
+            return handler({**data, "user_name": name})
+        except ValidationError as exc:
+            # Missing fields otherwise echo the entire birth record, including the nickname.
+            errors = exc.errors(include_input=False, include_url=False)
+            for error in errors:
+                error["loc"] = ["body", *error["loc"]]
+            raise HTTPException(status_code=422, detail=errors) from exc
+
+
+class ChartCreateRequest(_NamedBirthRequest):
     gender: str | None = Field(default=None, max_length=20)
     birth_date: str = Field(description="YYYY-MM-DD")
     birth_time: str | None = Field(default=None, description="HH:MM or HH:MM:SS")
@@ -109,7 +144,7 @@ class ChartCreateRequest(BaseModel):
     timezone_name: str | None = Field(default=None, description="IANA timezone")
 
 
-class TimeWindowRequest(BaseModel):
+class TimeWindowRequest(_NamedBirthRequest):
     birth_date: str
     start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
     end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
@@ -247,6 +282,12 @@ class HumanDesignWebStore:
             chart = self.charts.get(chart_id)
         if chart is None:
             raise HTTPException(status_code=404, detail={"code": "chart_not_found", "message": "没有找到这张人类图。"})
+        # Before 0.8 the center alias was also applied to Splenic Authority.
+        # Upgrade the authority in memory only. Preserve the chart, SVG and archive.
+        summary = chart.chart.summary
+        if summary.authority.code == "spleen":
+            summary = replace(summary, authority=replace(summary.authority, code="splenic"))
+            chart = replace(chart, chart=replace(chart.chart, summary=summary))
         return chart
 
     def save_report(self, report: ReportPackage, user_id: str | None = None) -> None:
@@ -364,7 +405,8 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
             "archive_enabled": active_store.archive is not None,
             "report_types": list(REPORT_CONFIG),
             "map_types": ["body", "channels", "wealth", "talent", "relationship", "mission", "professional"],
-            "required_birth_fields": ["birth_date", "birth_time", "city/region or timezone_name"],
+            "required_birth_fields": ["user_name", "birth_date", "birth_time", "city/region or timezone_name"],
+            "required_time_window_fields": ["user_name", "birth_date", "start_time", "end_time", "timezone_name"],
             "precision_policy": "birthday_only_is_guidance_not_formal_chart",
             "terminology": {
                 "sacral": "荐骨中心",
@@ -489,9 +531,8 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
             ) from exc
 
         chart_id = f"chart_{uuid4().hex}"
-        title = request.user_name or "我的人类图"
         # Web BodyGraph stays graphic-only; the long reading ships via /reading-book.
-        svg = render_bodygraph_svg(chart, title=title, include_booklet=False)
+        svg = render_bodygraph_svg(chart, title=request.user_name, include_booklet=False)
         bodygraph_url = f"/api/charts/{chart_id}/bodygraph.svg"
         saved = SavedChart(
             chart_id=chart_id,
@@ -588,8 +629,17 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
     def create_main_reading(request: MainReadingRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
         saved_chart = active_store.get_chart(request.chart_id, user_id)
         existing = active_store.get_reading(request.chart_id, user_id)
-        if existing is not None:
+        if existing is not None and existing.get("essay"):
             return existing
+        essay = build_personal_essay(saved_chart.chart)
+        article = {
+            "essay": essay,
+            "channel_overview": channel_lead(saved_chart.chart),
+            "l2": "\n\n".join([essay["lead"], *("".join(c["paragraphs"]) for c in essay["chapters"])]),
+        }
+        if existing is not None:
+            # Read-through upgrade. Preserve the original archive and its chart.
+            return {**existing, **article}
         user_terms = tuple(term for term in (saved_chart.user_name,) if term)
         # LLM 相关错误在 generation 层内部消化（对外只给 fallback 文案，原始错误只进脱敏日志）。
         # The main report must be instant and private. External AI is reserved for
@@ -597,7 +647,7 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
         reading = generate_main_reading(saved_chart.chart, mode="fallback", user_terms=user_terms)
         payload = {
             "l1": reading.l1,
-            "l2": reading.l2,
+            **article,
             "signature": reading.signature,
             "not_self": reading.not_self,
             "detail_sections": [dict(section) for section in reading.detail_sections],
@@ -632,7 +682,7 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
     def create_interpretation_map(request: InterpretationMapRequest, user_id: str | None = Depends(current_account_id)) -> dict[str, Any]:
         saved_chart = active_store.get_chart(request.chart_id, user_id)
         existing = active_store.get_map(request.chart_id, request.map_type, request.depth, user_id)
-        if existing is not None:
+        if existing is not None and (existing.get("essay") or request.depth != "deep" or request.map_type == "professional"):
             return existing
         try:
             package = build_interpretation_map(
@@ -650,10 +700,11 @@ def create_app(store: HumanDesignWebStore | None = None) -> FastAPI:
         # Prompt instructions are server-side implementation details. Public callers
         # receive the retrieved knowledge and sources, but never the system prompt.
         payload.pop("prompt_pack", None)
-        payload["overview"] = build_report_overview(package.map_type, saved_chart.chart)
+        payload["overview"] = package.essay["lead"] if package.essay else build_report_overview(package.map_type, saved_chart.chart)
         payload["generation_mode"] = "instant"
         public_payload = _public_payload(payload)
-        active_store.save_map(request.chart_id, request.map_type, request.depth, public_payload, user_id)
+        if existing is None:
+            active_store.save_map(request.chart_id, request.map_type, request.depth, public_payload, user_id)
         return public_payload
 
     @app.post("/api/chat")
@@ -1116,7 +1167,7 @@ def _build_visual_prompt(saved_chart: SavedChart, user_prompt: str | None) -> st
         if not center.defined
     ]
     channels = [f"{channel.code} {display_channel_label(channel.code, channel.label)}" for channel in chart.channels[:8]]
-    custom = user_prompt.strip() if user_prompt and user_prompt.strip() else "身体能量解读封面"
+    custom = redact_profile(user_prompt.strip(), saved_chart) if user_prompt and user_prompt.strip() else "身体能量解读封面"
     return (
         "生成一张适合中文人类图解读产品的高质感视觉封面图，风格成熟、干净、东方纸本质感、温暖大地色。"
         "不要生成密集文字，不要生成错误的人类图闸门数字，不要画医学器官，不要画真实人物照片。"

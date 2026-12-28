@@ -4,7 +4,10 @@ import pytest
 from human_design.web_api import HumanDesignWebStore, create_app
 
 
-WINDOW = {"birth_date": "2001-07-14", "start_time": "00:00", "end_time": "23:59", "timezone_name": "Asia/Shanghai"}
+WINDOW = {
+    "user_name": "虚构时段昵称", "birth_date": "2001-07-14", "start_time": "00:00",
+    "end_time": "23:59", "timezone_name": "Asia/Shanghai",
+}
 
 
 def test_window_is_a_non_persistent_comparison_including_the_endpoints():
@@ -19,6 +22,7 @@ def test_window_is_a_non_persistent_comparison_including_the_endpoints():
     assert result["end"].endswith("23:59:00+08:00")
     assert result["interval_minutes"] == 30
     assert not store.charts and "chart_id" not in result
+    assert "user_name" not in result and WINDOW["user_name"] not in response.text
     assert len(result["facets"]) == 6
     assert not set(result["stable_channels"]) & set(result["variable_channels"])
     for facet in result["facets"]:
@@ -26,6 +30,7 @@ def test_window_is_a_non_persistent_comparison_including_the_endpoints():
         assert facet["changes"][0]["local"] == result["start"]
     for clock, index in [("00:00", 0), ("23:59", -1)]:
         chart = client.post("/api/charts", json={
+            "user_name": WINDOW["user_name"],
             "birth_date": WINDOW["birth_date"], "birth_time": clock, "timezone_name": WINDOW["timezone_name"],
         }).json()
         for facet in result["facets"]:
@@ -47,6 +52,13 @@ def test_short_windows_compare_each_minute():
     assert response.json()["sample_count"] == 7
 
 
+def test_missing_window_field_does_not_echo_nickname_or_birth_record():
+    incomplete = {key: value for key, value in WINDOW.items() if key != "start_time"}
+    response = TestClient(create_app()).post("/api/time-window", json=incomplete)
+    assert response.status_code == 422
+    assert WINDOW["user_name"] not in response.text and WINDOW["birth_date"] not in response.text
+
+
 def test_private_reading_requires_no_model_even_when_keys_are_configured(monkeypatch):
     from human_design.generation import llm_engine
 
@@ -56,6 +68,7 @@ def test_private_reading_requires_no_model_even_when_keys_are_configured(monkeyp
     monkeypatch.setattr(llm_engine, "resolve_provider", blocked)
     client = TestClient(create_app(HumanDesignWebStore()))
     chart = client.post("/api/charts", json={
+        "user_name": "小禾",
         "birth_date": "2024-11-03", "birth_time": "01:30-05:00", "timezone_name": "America/New_York"
     }).json()
     assert chart["chart"]["input"]["birth_datetime_local"].endswith("-05:00")

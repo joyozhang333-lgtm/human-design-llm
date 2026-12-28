@@ -231,6 +231,7 @@ def test_older_chart_shape_can_reopen_with_original_svg(tmp_path) -> None:
         payload = json.loads(cipher.decrypt(db.execute(
             "SELECT payload FROM documents WHERE kind='chart' AND document_id=?", (chart["chart_id"],)
         ).fetchone()[0]))
+        payload["user_name"] = None
         del payload["chart"]["variables"]
         db.execute(
             "UPDATE documents SET payload=? WHERE kind='chart' AND document_id=?",
@@ -238,6 +239,7 @@ def test_older_chart_shape_can_reopen_with_original_svg(tmp_path) -> None:
         )
     reopened = _client(path, key, identity).get(f"/api/charts/{chart['chart_id']}")
     assert reopened.status_code == 200
+    assert reopened.json()["user_name"] is None
     assert reopened.json()["bodygraph_svg"] == chart["bodygraph_svg"]
 
 
@@ -328,3 +330,41 @@ def test_identity_comes_only_from_trusted_me_response(monkeypatch: pytest.Monkey
     assert captured["headers"] == {"Cookie": "guichu_session=opaque", "Host": "guichu.chat"}
     assert captured["options"]["trust_env"] is False
     assert current_account_id(Request({"type": "http", "headers": [(b"x-user-id", b"attacker")]})) is None
+
+
+def test_pre_08_splenic_chart_and_reports_reopen_without_overwriting_archive(tmp_path):
+    path = tmp_path / "saved.sqlite3"
+    key = Fernet.generate_key().decode()
+    identity = {"user": "reader"}
+    client = _client(path, key, identity)
+    chart = client.post("/api/charts", json={
+        "user_name": "合成样本", "birth_date": "1962-01-01", "birth_time": "00:00", "timezone_name": "UTC",
+    }).json()
+    chart_id = chart["chart_id"]
+    archive = EncryptedArchive(path, key)
+    source = archive.load_document("chart", chart_id, "reader")
+    assert source["chart"]["summary"]["authority"]["code"] == "splenic"
+    source["chart"]["summary"]["authority"]["code"] = "spleen"
+    source["user_name"] = None
+    # Simulate a stored document without the new article fields.
+    old_reading = {"l1": "旧版", "l2": "原始文章"}
+    old_map = {"map_type": "channels", "overview": "旧版通道"}
+    for kind, doc_id, payload in (
+        ("chart", chart_id, source), ("main_reading", chart_id, old_reading),
+        ("map", f"{chart_id}:channels:deep", old_map),
+    ):
+        archive.save_document(kind, doc_id, chart_id, "reader", payload, source["created_at_utc"])
+    reader = _client(path, key, identity)
+    restored = reader.get(f"/api/charts/{chart_id}").json()
+    assert restored["user_name"] is None and restored["bodygraph_svg"] == chart["bodygraph_svg"]
+    assert restored["chart"]["summary"]["authority"]["code"] == "splenic"
+    assert "spleen" in {c["code"] for c in restored["chart"]["centers"]}
+    main = reader.post("/api/readings/main", json={"chart_id": chart_id}).json()
+    assert "Splenic Authority" in str(main["essay"]["chapters"][1]["basis"])
+    for topic in ("body", "talent", "channels", "wealth", "mission", "relationship"):
+        result = reader.post("/api/interpretation-maps", json={"chart_id": chart_id, "map_type": topic}).json()
+        assert result["essay"]["chapters"]
+        assert result["overview"] == result["essay"]["lead"]
+    assert archive.load_document("chart", chart_id, "reader") == source
+    assert archive.load_document("main_reading", chart_id, "reader") == old_reading
+    assert archive.load_document("map", f"{chart_id}:channels:deep", "reader") == old_map

@@ -3,7 +3,7 @@
 > Open-source Human Design chart calculator, birth time comparison and BodyGraph readings. 可本地运行的中文人类图排盘、出生时段对照与解读工具。
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-humandesign.guichu.chat-c46f55)](https://humandesign.guichu.chat)
-[![Version](https://img.shields.io/badge/version-0.8.1-0071e3)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.0-0071e3)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB)](https://www.python.org/)
 [![CI](https://github.com/joyozhang333-lgtm/human-design-llm/actions/workflows/ci.yml/badge.svg)](https://github.com/joyozhang333-lgtm/human-design-llm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-2E8B57)](./LICENSE)
@@ -26,14 +26,17 @@ The repository contains the complete open-source product behind [HumanDesign.gui
 
 仓库使用 MIT License。你可以学习、修改、部署和用于自己的产品；外部模型 API 与服务器费用仍由使用者自行承担。
 
-## V0.8 人类图排盘与解读
+## V0.9 人类图排盘与解读
 
 [在线排盘](https://humandesign.guichu.chat/) · [第一次看人类图](https://humandesign.guichu.chat/guide/) · [计算对照和已知差异](docs/chart-validation.md) · [自托管](docs/deployment.md)
 
-- 出生时间准确时，选择当地日期、时间和地区或 IANA 时区即可排盘。昵称可选，性别不参与计算。
+- 在首页点选九个中心，看看外圈哪些闸门随之亮起。用左右箭头切换，手机上可以点图放大。
+- 网页排盘和时段对照都要填昵称，可以用化名。填入出生地的当地日期、时间和地区或 IANA 时区即可排盘。昵称和性别均不参与计算。
 - 只记得时段时，选择起止时间或比较全天。结果列出采样时刻中相同和变化的项目，不猜测出生时刻，也不创建个人档案。
-- 个人解读结合实际通道、决策方式和生活情境。遇到不符合经验的说法，可以在报告中选一段继续问。默认只在本站处理，勾选同意后才会向 DeepSeek 发送问题、脱敏盘面与相关对话。
-- 生产版可接入账号并使用加密存档。本地访客版无需账号服务或模型密钥。历史快照维持原状，使用「修改资料」重新排盘即可查看新版结果。
+- 个人解读从一个生活场景展开。读到有疑问的地方，展开「查看图中依据」核对。通道、身体、天赋、财富、关系和人生方向六篇报告还支持逐章追问。
+- 点「保存文章」下载当前文章的 Markdown 文件，含正文与图中依据。文件省去昵称、出生资料和对话记录。
+- 咨询默认只在本站处理，勾选同意后才会向 DeepSeek 发送问题、脱敏盘面与相关对话。
+- 生产版可接入账号并使用加密存档。本地访客版无需账号服务或模型密钥。已有存档可以直接打开新版解读，旧图不必补填昵称。使用「修改资料」重新排盘时需要填写昵称，原图保留。
 
 Chart comparisons test calculation consistency. They do not establish that Human Design predicts personality or life events.
 
@@ -166,11 +169,21 @@ python scripts/render_bodygraph.py '1988-10-09T20:30:00+08:00' --output outputs/
 
 ## Web API
 
+本地启动服务后，可用合成资料试排一张图。自定义端口时请替换下方地址。
+
+```bash
+curl -sS http://127.0.0.1:8000/api/charts \
+  -H 'Content-Type: application/json' \
+  -d '{"user_name":"示例","birth_date":"2001-07-14","birth_time":"13:05","timezone_name":"Asia/Tokyo"}'
+```
+
+将返回的 `chart_id` 交给主报告接口即可读取 `essay`。启用加密存档后，访客还须将 `claim_token` 放在 `X-Chart-Token` 请求头中。请妥善保管令牌。完整示例见 [Web API 文档](docs/contracts/web-api.md)。
+
 | Endpoint | 用途 |
 | --- | --- |
 | `POST /api/charts` | 排盘并返回 chart、中文摘要、精度提醒与 BodyGraph URL |
 | `POST /api/time-window` | 比较同日出生时段，不保存个人图 |
-| `POST /api/readings/main` | 生成 V0.8 主线综合解读 |
+| `POST /api/readings/main` | 生成 V0.9 主线综合解读 |
 | `POST /api/readings/detail` | 按需生成中心、通道、闸门、变量或人生主轴细读 |
 | `GET /api/charts/{id}/bodygraph.svg` | 获取固定模板 BodyGraph SVG |
 | `GET /api/charts/{id}/reading-book` | 获取结构化阅读本 |
@@ -186,7 +199,7 @@ python scripts/render_bodygraph.py '1988-10-09T20:30:00+08:00' --output outputs/
 ```text
 human-design-llm/
 ├── human_design/          # 排盘、schema、解读、LLM 产品与 Web API
-│   └── generation/        # V0.8 facts / prompt / LLM / validator / cache / fallback
+│   └── generation/        # V0.9 facts / prompt / LLM / validator / cache / fallback
 ├── web/                   # React 19 + TypeScript + Vite 用户界面
 ├── skills/human-design/   # 六类 Agent 共用的标准 Skill 包与本地执行器
 ├── .agents/               # Codex / Hugging Face / OpenClaw 仓库级发现入口

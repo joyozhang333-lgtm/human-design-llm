@@ -399,6 +399,7 @@ class InterpretationMapPackage(JsonMixin):
     sources: tuple[SourceCard, ...]
     suggested_questions: tuple[str, ...]
     chart: HumanDesignChart
+    essay: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

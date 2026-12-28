@@ -1,7 +1,7 @@
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
 export type ChartCreateInput = {
-  user_name?: string;
+  user_name: string;
   gender?: "male" | "female" | "";
   birth_date: string;
   birth_time: string;
@@ -167,7 +167,20 @@ export type InterpretationMapSection = {
   items: InterpretationMapItem[];
 };
 
+export type ReadingEssay = {
+  title: string;
+  lead: string;
+  chapters: Array<{
+    title: string;
+    paragraphs: string[];
+    basis: string[];
+    item_key?: string;
+    question?: string;
+  }>;
+};
+
 export type InterpretationMapResponse = {
+  essay?: ReadingEssay;
   generated_at_utc: string;
   product_version: string;
   map_type: string;
@@ -276,6 +289,8 @@ export type MainReadingExploreEntry = {
 };
 
 export type MainReadingResponse = {
+  essay?: ReadingEssay;
+  channel_overview?: string;
   l1: string;
   l2: string;
   signature: string;
@@ -486,6 +501,6 @@ export type TimeComparison = {
   variable_channels: string[];
 };
 
-export function compareTimes(birth_date: string, start_time: string, end_time: string, timezone_name: string): Promise<TimeComparison> {
-  return postJson("/api/time-window", { birth_date, start_time, end_time, timezone_name });
+export function compareTimes(birth_date: string, start_time: string, end_time: string, timezone_name: string, user_name: string): Promise<TimeComparison> {
+  return postJson("/api/time-window", { birth_date, start_time, end_time, timezone_name, user_name });
 }
