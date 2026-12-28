@@ -3,7 +3,7 @@
 > Open-source Human Design chart calculator, birth time comparison and BodyGraph readings. 可本地运行的中文人类图排盘、出生时段对照与解读工具。
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-humandesign.guichu.chat-c46f55)](https://humandesign.guichu.chat)
-[![Version](https://img.shields.io/badge/version-0.9.0-0071e3)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.9.1-0071e3)](./CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB)](https://www.python.org/)
 [![CI](https://github.com/joyozhang333-lgtm/human-design-llm/actions/workflows/ci.yml/badge.svg)](https://github.com/joyozhang333-lgtm/human-design-llm/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-2E8B57)](./LICENSE)
